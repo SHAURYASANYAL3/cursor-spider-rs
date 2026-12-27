@@ -32,9 +32,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     RegisterClassExW, SetCursorPos, SetForegroundWindow, TrackPopupMenu, TranslateMessage,
     UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR,
     MF_STRING, MF_UNCHECKED, MSG, PM_REMOVE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY,
-    TPM_RETURNCMD, ULW_ALPHA, WM_APP, WM_DESTROY, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, ShowWindow, SW_SHOWNA, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_NONOTIFY, TPM_RETURNCMD, ULW_ALPHA, WM_APP, WM_DESTROY, WM_RBUTTONUP, WNDCLASSEXW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WS_VISIBLE,
 };
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -315,7 +316,7 @@ fn main() {
             ex_style,
             class_name.as_ptr(),
             wide("CursorSpiderRS").as_ptr(),
-            WS_POPUP,
+            WS_POPUP | WS_VISIBLE,
             0,
             0,
             320,
@@ -328,6 +329,7 @@ fn main() {
         if hwnd.is_null() {
             return;
         }
+        ShowWindow(hwnd, SW_SHOWNA);
 
         let nid = add_tray_icon(hwnd);
         let Some(mut surface) = DibSurface::new(320, 320) else {
