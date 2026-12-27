@@ -68,8 +68,7 @@ const VK_T: i32 = 0x54;
 
 const SND_ASYNC: u32 = 0x0001;
 const SND_NODEFAULT: u32 = 0x0002;
-const SND_NOSTOP: u32 = 0x0010;
-const SND_FILENAME: u32 = 0x0002_0000;
+const SND_MEMORY: u32 = 0x0004;
 
 #[link(name = "winmm")]
 extern "system" {
@@ -372,7 +371,9 @@ fn main() {
         let mut sim = SpiderSim::new(start, bounds);
         let mut renderer = Renderer::new();
 
-        let step_wav = wide(r"C:\Windows\Media\Windows Navigation Start.wav");
+        // Preload tiny Windows click WAV once (~11 KB) so footsteps play from memory with zero lag.
+        let step_wav_bytes: Option<Vec<u8>> =
+            std::fs::read(r"C:\Windows\Media\Windows Navigation Start.wav").ok();
         let mut muted = false;
         let mut last_step = Instant::now();
         let mut msg: MSG = std::mem::zeroed();
@@ -523,13 +524,15 @@ fn main() {
                 SetCursorPos(tx, ty);
             }
 
-            if sim.step_triggered && !muted && last_step.elapsed() >= Duration::from_millis(85) {
+            if sim.step_triggered && !muted && last_step.elapsed() >= Duration::from_millis(120) {
                 last_step = Instant::now();
-                PlaySoundW(
-                    step_wav.as_ptr(),
-                    null_mut(),
-                    SND_ASYNC | SND_FILENAME | SND_NODEFAULT | SND_NOSTOP,
-                );
+                if let Some(ref wav) = step_wav_bytes {
+                    PlaySoundW(
+                        wav.as_ptr() as *const u16,
+                        null_mut(),
+                        SND_ASYNC | SND_MEMORY | SND_NODEFAULT,
+                    );
+                }
             }
 
             let (min_x, min_y, max_x, max_y) = sim.visual_bounds();
