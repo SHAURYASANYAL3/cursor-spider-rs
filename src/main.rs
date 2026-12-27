@@ -1,0 +1,449 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod render;
+mod sim;
+
+use std::cell::Cell;
+use std::ffi::c_void;
+use std::ptr::{null, null_mut};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use render::FrameBuffer;
+use sim::{AiMode, SpiderSim, Theme, Vec2};
+
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
+    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
+    HBITMAP, HDC, HGDIOBJ,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_SHIFT};
+use windows_sys::Win32::UI::Shell::{
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+    DispatchMessageW, GetCursorPos, GetSystemMetrics, LoadIconW, PeekMessageW, PostQuitMessage,
+    RegisterClassExW, SetCursorPos, SetForegroundWindow, TrackPopupMenu, TranslateMessage,
+    UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR,
+    MF_STRING, MF_UNCHECKED, MSG, PM_REMOVE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY,
+    TPM_RETURNCMD, ULW_ALPHA, WM_APP, WM_DESTROY, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+};
+
+const WM_TRAY: u32 = WM_APP + 1;
+const ID_MODE_HUNTER: usize = 1001;
+const ID_MODE_STALKER: usize = 1002;
+const ID_MODE_WANDER: usize = 1003;
+const ID_THEME_CLASSIC: usize = 1011;
+const ID_THEME_AERO: usize = 1012;
+const ID_THEME_NEON: usize = 1013;
+const ID_SIZE_SMALL: usize = 1021;
+const ID_SIZE_MEDIUM: usize = 1022;
+const ID_SIZE_LARGE: usize = 1023;
+const ID_TOGGLE_TUG: usize = 1031;
+const ID_TOGGLE_PAUSE: usize = 1032;
+const ID_REPLAY: usize = 1033;
+const ID_QUIT: usize = 1099;
+
+const VK_Q: i32 = 0x51;
+const VK_R: i32 = 0x52;
+
+thread_local! {
+    static TRAY_CMD: Cell<u32> = const { Cell::new(0) };
+    static UI_MODE: Cell<u8> = const { Cell::new(0) };
+    static UI_THEME: Cell<u8> = const { Cell::new(0) };
+    static UI_SIZE: Cell<u8> = const { Cell::new(1) };
+    static UI_TUG: Cell<bool> = const { Cell::new(false) };
+    static UI_PAUSED: Cell<bool> = const { Cell::new(false) };
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn key_down(vk: i32) -> bool {
+    unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
+}
+
+fn virtual_screen() -> (f32, f32, f32, f32) {
+    unsafe {
+        let x = GetSystemMetrics(SM_XVIRTUALSCREEN) as f32;
+        let y = GetSystemMetrics(SM_YVIRTUALSCREEN) as f32;
+        let w = GetSystemMetrics(SM_CXVIRTUALSCREEN) as f32;
+        let h = GetSystemMetrics(SM_CYVIRTUALSCREEN) as f32;
+        (x, y, x + w, y + h)
+    }
+}
+
+fn cursor_pos() -> Vec2 {
+    let mut pt = POINT { x: 0, y: 0 };
+    unsafe {
+        GetCursorPos(&mut pt);
+    }
+    Vec2::new(pt.x as f32, pt.y as f32)
+}
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_TRAY => {
+            if (lparam as u32) == WM_RBUTTONUP {
+                show_tray_menu(hwnd);
+            }
+            0
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn show_tray_menu(hwnd: HWND) {
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+
+    let check = |cond: bool| if cond { MF_STRING | MF_CHECKED } else { MF_STRING | MF_UNCHECKED };
+    let mode = UI_MODE.with(|c| c.get());
+    let theme = UI_THEME.with(|c| c.get());
+    let size = UI_SIZE.with(|c| c.get());
+    let tug = UI_TUG.with(|c| c.get());
+    let paused = UI_PAUSED.with(|c| c.get());
+
+    AppendMenuW(menu, check(mode == 0), ID_MODE_HUNTER, wide("Mode: Hunter").as_ptr());
+    AppendMenuW(menu, check(mode == 1), ID_MODE_STALKER, wide("Mode: Stalker").as_ptr());
+    AppendMenuW(menu, check(mode == 2), ID_MODE_WANDER, wide("Mode: Wander").as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
+
+    AppendMenuW(menu, check(theme == 0), ID_THEME_CLASSIC, wide("Theme: Classic").as_ptr());
+    AppendMenuW(menu, check(theme == 1), ID_THEME_AERO, wide("Theme: Aero").as_ptr());
+    AppendMenuW(menu, check(theme == 2), ID_THEME_NEON, wide("Theme: Neon").as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
+
+    AppendMenuW(menu, check(size == 0), ID_SIZE_SMALL, wide("Size: Small").as_ptr());
+    AppendMenuW(menu, check(size == 1), ID_SIZE_MEDIUM, wide("Size: Medium").as_ptr());
+    AppendMenuW(menu, check(size == 2), ID_SIZE_LARGE, wide("Size: Large").as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
+
+    AppendMenuW(menu, check(tug), ID_TOGGLE_TUG, wide("Cursor Tug (Hunter)").as_ptr());
+    AppendMenuW(menu, check(paused), ID_TOGGLE_PAUSE, wide("Pause").as_ptr());
+    AppendMenuW(menu, MF_STRING, ID_REPLAY, wide("Replay Assembly").as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    AppendMenuW(menu, MF_STRING, ID_QUIT, wide("Quit").as_ptr());
+
+    let mut pt = POINT { x: 0, y: 0 };
+    GetCursorPos(&mut pt);
+    SetForegroundWindow(hwnd);
+    let cmd = TrackPopupMenu(
+        menu,
+        TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_NONOTIFY | TPM_RETURNCMD,
+        pt.x,
+        pt.y,
+        0,
+        hwnd,
+        null(),
+    );
+    DestroyMenu(menu);
+    if cmd != 0 {
+        TRAY_CMD.with(|c| c.set(cmd as u32));
+    }
+}
+
+struct DibSurface {
+    screen_dc: HDC,
+    mem_dc: HDC,
+    bmp: HBITMAP,
+    old_obj: HGDIOBJ,
+    bits: *mut u8,
+    width: usize,
+    height: usize,
+}
+
+impl DibSurface {
+    unsafe fn new(width: usize, height: usize) -> Option<Self> {
+        let screen_dc = GetDC(null_mut());
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        let (bmp, bits) = create_dib(mem_dc, width, height)?;
+        let old_obj = SelectObject(mem_dc, bmp as HGDIOBJ);
+        Some(Self {
+            screen_dc,
+            mem_dc,
+            bmp,
+            old_obj,
+            bits,
+            width,
+            height,
+        })
+    }
+
+    unsafe fn resize_if_needed(&mut self, width: usize, height: usize) {
+        if self.width == width && self.height == height {
+            return;
+        }
+        if let Some((bmp, bits)) = create_dib(self.mem_dc, width, height) {
+            SelectObject(self.mem_dc, bmp as HGDIOBJ);
+            DeleteObject(self.bmp as HGDIOBJ);
+            self.bmp = bmp;
+            self.bits = bits;
+            self.width = width;
+            self.height = height;
+        }
+    }
+
+    unsafe fn present(&self, hwnd: HWND, win_x: i32, win_y: i32, pixels: &[u8]) {
+        let byte_len = (self.width * self.height * 4).min(pixels.len());
+        std::ptr::copy_nonoverlapping(pixels.as_ptr(), self.bits, byte_len);
+
+        let pt_dst = POINT { x: win_x, y: win_y };
+        let pt_src = POINT { x: 0, y: 0 };
+        let sz = SIZE {
+            cx: self.width as i32,
+            cy: self.height as i32,
+        };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        UpdateLayeredWindow(
+            hwnd,
+            self.screen_dc,
+            &pt_dst,
+            &sz,
+            self.mem_dc,
+            &pt_src,
+            0,
+            &blend,
+            ULW_ALPHA,
+        );
+    }
+}
+
+impl Drop for DibSurface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.mem_dc, self.old_obj);
+            DeleteObject(self.bmp as HGDIOBJ);
+            DeleteDC(self.mem_dc);
+            ReleaseDC(null_mut(), self.screen_dc);
+        }
+    }
+}
+
+unsafe fn create_dib(mem_dc: HDC, width: usize, height: usize) -> Option<(HBITMAP, *mut u8)> {
+    let mut bi: BITMAPINFO = std::mem::zeroed();
+    bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+    bi.bmiHeader.biWidth = width as i32;
+    // Negative height = top-down DIB matching our row-major pixel buffer.
+    bi.bmiHeader.biHeight = -(height as i32);
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+
+    let mut bits: *mut c_void = null_mut();
+    let bmp = CreateDIBSection(mem_dc, &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    if bmp.is_null() || bits.is_null() {
+        None
+    } else {
+        Some((bmp, bits as *mut u8))
+    }
+}
+
+fn add_tray_icon(hwnd: HWND) -> NOTIFYICONDATAW {
+    let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+    nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    nid.hWnd = hwnd;
+    nid.uID = 1;
+    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    nid.uCallbackMessage = WM_TRAY;
+    nid.hIcon = unsafe { LoadIconW(null_mut(), IDI_APPLICATION) };
+
+    let tip = wide("Cursor Spider RS (Right-click for menu)");
+    let len = tip.len().min(nid.szTip.len());
+    nid.szTip[..len].copy_from_slice(&tip[..len]);
+
+    unsafe {
+        Shell_NotifyIconW(NIM_ADD, &nid);
+    }
+    nid
+}
+
+fn main() {
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+        let hinstance = GetModuleHandleW(null());
+        let class_name = wide("CursorSpiderRSWindow");
+
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinstance,
+            hIcon: null_mut(),
+            hCursor: null_mut(),
+            hbrBackground: null_mut(),
+            lpszMenuName: null(),
+            lpszClassName: class_name.as_ptr(),
+            hIconSm: null_mut(),
+        };
+        RegisterClassExW(&wc);
+
+        let ex_style = WS_EX_LAYERED
+            | WS_EX_TRANSPARENT
+            | WS_EX_TOPMOST
+            | WS_EX_TOOLWINDOW
+            | WS_EX_NOACTIVATE;
+        let hwnd = CreateWindowExW(
+            ex_style,
+            class_name.as_ptr(),
+            wide("CursorSpiderRS").as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            320,
+            320,
+            null_mut(),
+            null_mut(),
+            hinstance,
+            null(),
+        );
+        if hwnd.is_null() {
+            return;
+        }
+
+        let nid = add_tray_icon(hwnd);
+        let Some(mut surface) = DibSurface::new(320, 320) else {
+            Shell_NotifyIconW(NIM_DELETE, &nid);
+            DestroyWindow(hwnd);
+            return;
+        };
+
+        let bounds = virtual_screen();
+        let start = cursor_pos();
+        let mut sim = SpiderSim::new(start, bounds);
+        let mut fb = FrameBuffer::new(320, 320);
+
+        let mut msg: MSG = std::mem::zeroed();
+        let mut last = Instant::now();
+        let frame_budget = Duration::from_micros(16_667);
+        let mut prev_r = false;
+        let mut running = true;
+
+        while running {
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+
+            // Hotkeys: Ctrl+Shift+Q (quit), Ctrl+Shift+R (replay intro).
+            if key_down(VK_CONTROL as i32) && key_down(VK_SHIFT as i32) {
+                if key_down(VK_Q) {
+                    running = false;
+                }
+                let r_down = key_down(VK_R);
+                if r_down && !prev_r {
+                    sim.replay_intro();
+                }
+                prev_r = r_down;
+            } else {
+                prev_r = false;
+            }
+
+            // Drain tray menu selection.
+            let cmd = TRAY_CMD.with(|c| c.replace(0));
+            match cmd as usize {
+                ID_MODE_HUNTER => {
+                    sim.mode = AiMode::Hunter;
+                    UI_MODE.with(|c| c.set(0));
+                }
+                ID_MODE_STALKER => {
+                    sim.mode = AiMode::Stalker;
+                    UI_MODE.with(|c| c.set(1));
+                }
+                ID_MODE_WANDER => {
+                    sim.mode = AiMode::Wander;
+                    UI_MODE.with(|c| c.set(2));
+                }
+                ID_THEME_CLASSIC => {
+                    sim.theme = Theme::Classic;
+                    UI_THEME.with(|c| c.set(0));
+                }
+                ID_THEME_AERO => {
+                    sim.theme = Theme::Aero;
+                    UI_THEME.with(|c| c.set(1));
+                }
+                ID_THEME_NEON => {
+                    sim.theme = Theme::Neon;
+                    UI_THEME.with(|c| c.set(2));
+                }
+                ID_SIZE_SMALL => {
+                    sim.scale = 0.75;
+                    UI_SIZE.with(|c| c.set(0));
+                }
+                ID_SIZE_MEDIUM => {
+                    sim.scale = 1.0;
+                    UI_SIZE.with(|c| c.set(1));
+                }
+                ID_SIZE_LARGE => {
+                    sim.scale = 1.35;
+                    UI_SIZE.with(|c| c.set(2));
+                }
+                ID_TOGGLE_TUG => {
+                    sim.cursor_tug = !sim.cursor_tug;
+                    UI_TUG.with(|c| c.set(sim.cursor_tug));
+                }
+                ID_TOGGLE_PAUSE => {
+                    sim.paused = !sim.paused;
+                    UI_PAUSED.with(|c| c.set(sim.paused));
+                }
+                ID_REPLAY => sim.replay_intro(),
+                ID_QUIT => running = false,
+                _ => {}
+            }
+
+            let now = Instant::now();
+            let dt = (now - last).as_secs_f32();
+            last = now;
+
+            sim.bounds = virtual_screen();
+            if let Some((tx, ty)) = sim.update(dt, cursor_pos()) {
+                SetCursorPos(tx, ty);
+            }
+
+            let (min_x, min_y, max_x, max_y) = sim.visual_bounds();
+            let w = (max_x - min_x).clamp(64, 1600) as usize;
+            let h = (max_y - min_y).clamp(64, 1600) as usize;
+
+            fb.resize_if_needed(w, h);
+            surface.resize_if_needed(w, h);
+            fb.render(min_x, min_y, &sim.instances, sim.theme);
+            surface.present(hwnd, min_x, min_y, &fb.pixels);
+
+            let elapsed = now.elapsed();
+            if elapsed < frame_budget {
+                thread::sleep(frame_budget - elapsed);
+            }
+        }
+
+        Shell_NotifyIconW(NIM_DELETE, &nid);
+        DestroyWindow(hwnd);
+    }
+}
