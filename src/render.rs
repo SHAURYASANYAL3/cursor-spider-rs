@@ -126,10 +126,30 @@ impl FrameBuffer {
             let cy = c.pos.y - origin_y as f32;
             match c.kind {
                 SpriteKind::Normal => {
-                    self.blit_sprite(&self.atlas.normal, cx, cy, c.size, c.angle, c.alpha);
+                    blit_sprite(
+                        &mut self.pixels,
+                        self.width,
+                        self.height,
+                        &self.atlas.normal,
+                        cx,
+                        cy,
+                        c.size,
+                        c.angle,
+                        c.alpha,
+                    );
                 }
                 SpriteKind::Fang => {
-                    self.blit_sprite(&self.atlas.fang, cx, cy, c.size, c.angle, c.alpha);
+                    blit_sprite(
+                        &mut self.pixels,
+                        self.width,
+                        self.height,
+                        &self.atlas.fang,
+                        cx,
+                        cy,
+                        c.size,
+                        c.angle,
+                        c.alpha,
+                    );
                 }
                 SpriteKind::Eye => {
                     self.draw_glow_eye(cx, cy, c.size * 0.5, eye_rgb, c.alpha);
@@ -215,57 +235,69 @@ impl FrameBuffer {
         }
     }
 
-    fn blit_sprite(&mut self, sprite: &[u8], cx: f32, cy: f32, size: f32, angle: f32, alpha: f32) {
-        if size <= 1.0 || alpha <= 0.01 {
-            return;
-        }
-        let half = size * 0.5;
-        let bound = half * 1.42;
-        let x0 = ((cx - bound).floor() as i32).max(0) as usize;
-        let y0 = ((cy - bound).floor() as i32).max(0) as usize;
-        let x1 = ((cx + bound).ceil() as i32).min(self.width as i32 - 1).max(0) as usize;
-        let y1 = ((cy + bound).ceil() as i32).min(self.height as i32 - 1).max(0) as usize;
-        if x0 > x1 || y0 > y1 {
-            return;
-        }
+}
 
-        let cos_a = (-angle).cos();
-        let sin_a = (-angle).sin();
-        let inv_size = (SPRITE_SZ as f32) / size;
-        let s_half = SPRITE_SZ as f32 * 0.5;
-        let max_s = (SPRITE_SZ - 1) as i32;
+#[allow(clippy::too_many_arguments)]
+fn blit_sprite(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    sprite: &[u8],
+    cx: f32,
+    cy: f32,
+    size: f32,
+    angle: f32,
+    alpha: f32,
+) {
+    if size <= 1.0 || alpha <= 0.01 {
+        return;
+    }
+    let half = size * 0.5;
+    let bound = half * 1.42;
+    let x0 = ((cx - bound).floor() as i32).max(0) as usize;
+    let y0 = ((cy - bound).floor() as i32).max(0) as usize;
+    let x1 = ((cx + bound).ceil() as i32).min(width as i32 - 1).max(0) as usize;
+    let y1 = ((cy + bound).ceil() as i32).min(height as i32 - 1).max(0) as usize;
+    if x0 > x1 || y0 > y1 {
+        return;
+    }
 
-        for y in y0..=y1 {
-            let dy = y as f32 + 0.5 - cy;
-            for x in x0..=x1 {
-                let dx = x as f32 + 0.5 - cx;
-                let u = (dx * cos_a - dy * sin_a) * inv_size + s_half;
-                let v = (dx * sin_a + dy * cos_a) * inv_size + s_half;
-                let iu = u as i32;
-                let iv = v as i32;
-                if iu < 0 || iv < 0 || iu > max_s || iv > max_s {
-                    continue;
-                }
-                let sidx = (iv as usize * SPRITE_SZ + iu as usize) * 4;
-                let sa = (sprite[sidx + 3] as f32 / 255.0) * alpha;
-                if sa <= 0.004 {
-                    continue;
-                }
-                let sb = sprite[sidx] as f32 / 255.0;
-                let sg = sprite[sidx + 1] as f32 / 255.0;
-                let sr = sprite[sidx + 2] as f32 / 255.0;
+    let cos_a = (-angle).cos();
+    let sin_a = (-angle).sin();
+    let inv_size = (SPRITE_SZ as f32) / size;
+    let s_half = SPRITE_SZ as f32 * 0.5;
+    let max_s = (SPRITE_SZ - 1) as i32;
 
-                let idx = (y * self.width + x) * 4;
-                let inv = 1.0 - sa;
-                let db = self.pixels[idx] as f32 / 255.0;
-                let dg = self.pixels[idx + 1] as f32 / 255.0;
-                let dr = self.pixels[idx + 2] as f32 / 255.0;
-                let da = self.pixels[idx + 3] as f32 / 255.0;
-                self.pixels[idx] = ((sb * sa + db * inv).min(1.0) * 255.0) as u8;
-                self.pixels[idx + 1] = ((sg * sa + dg * inv).min(1.0) * 255.0) as u8;
-                self.pixels[idx + 2] = ((sr * sa + dr * inv).min(1.0) * 255.0) as u8;
-                self.pixels[idx + 3] = ((sa + da * inv).min(1.0) * 255.0) as u8;
+    for y in y0..=y1 {
+        let dy = y as f32 + 0.5 - cy;
+        for x in x0..=x1 {
+            let dx = x as f32 + 0.5 - cx;
+            let u = (dx * cos_a - dy * sin_a) * inv_size + s_half;
+            let v = (dx * sin_a + dy * cos_a) * inv_size + s_half;
+            let iu = u as i32;
+            let iv = v as i32;
+            if iu < 0 || iv < 0 || iu > max_s || iv > max_s {
+                continue;
             }
+            let sidx = (iv as usize * SPRITE_SZ + iu as usize) * 4;
+            let sa = (sprite[sidx + 3] as f32 / 255.0) * alpha;
+            if sa <= 0.004 {
+                continue;
+            }
+            let sb = sprite[sidx] as f32 / 255.0;
+            let sg = sprite[sidx + 1] as f32 / 255.0;
+            let sr = sprite[sidx + 2] as f32 / 255.0;
+
+            let idx = (y * width + x) * 4;
+            let inv = 1.0 - sa;
+            let db = pixels[idx] as f32 / 255.0;
+            let dg = pixels[idx + 1] as f32 / 255.0;
+            let dr = pixels[idx + 2] as f32 / 255.0;
+            let da = pixels[idx + 3] as f32 / 255.0;
+            pixels[idx] = ((sb * sa + db * inv).min(1.0) * 255.0) as u8;
+            pixels[idx + 1] = ((sg * sa + dg * inv).min(1.0) * 255.0) as u8;
+            pixels[idx + 2] = ((sr * sa + dr * inv).min(1.0) * 255.0) as u8;
+            pixels[idx + 3] = ((sa + da * inv).min(1.0) * 255.0) as u8;
         }
     }
 }
