@@ -9,7 +9,7 @@ use std::ptr::{null, null_mut};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use render::FrameBuffer;
+use render::Renderer;
 use sim::{AiMode, SpiderSim, Theme, Vec2};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
@@ -217,23 +217,27 @@ impl DibSurface {
     }
 
     unsafe fn resize_if_needed(&mut self, width: usize, height: usize) {
-        if self.width == width && self.height == height {
+        // Quantize up to multiples of 64px to avoid per-frame DIB recreation churn.
+        let need_w = (width + 63) & !63;
+        let need_h = (height + 63) & !63;
+        if self.width >= need_w && self.height >= need_h && self.width <= need_w + 192 && self.height <= need_h + 192 {
             return;
         }
-        if let Some((bmp, bits)) = create_dib(self.mem_dc, width, height) {
+        if let Some((bmp, bits)) = create_dib(self.mem_dc, need_w, need_h) {
             SelectObject(self.mem_dc, bmp as HGDIOBJ);
             DeleteObject(self.bmp as HGDIOBJ);
             self.bmp = bmp;
             self.bits = bits;
-            self.width = width;
-            self.height = height;
+            self.width = need_w;
+            self.height = need_h;
         }
     }
 
-    unsafe fn present(&self, hwnd: HWND, win_x: i32, win_y: i32, pixels: &[u8]) {
-        let byte_len = (self.width * self.height * 4).min(pixels.len());
-        std::ptr::copy_nonoverlapping(pixels.as_ptr(), self.bits, byte_len);
+    unsafe fn bits_mut(&mut self) -> &mut [u8] {
+        std::slice::from_raw_parts_mut(self.bits, self.width * self.height * 4)
+    }
 
+    unsafe fn present(&self, hwnd: HWND, win_x: i32, win_y: i32) {
         let pt_dst = POINT { x: win_x, y: win_y };
         let pt_src = POINT { x: 0, y: 0 };
         let sz = SIZE {
@@ -366,7 +370,7 @@ fn main() {
         let bounds = virtual_screen();
         let start = cursor_pos();
         let mut sim = SpiderSim::new(start, bounds);
-        let mut fb = FrameBuffer::new(320, 320);
+        let mut renderer = Renderer::new();
 
         let step_wav = wide(r"C:\Windows\Media\Windows Navigation Start.wav");
         let mut muted = false;
@@ -532,10 +536,11 @@ fn main() {
             let w = (max_x - min_x).clamp(64, 1600) as usize;
             let h = (max_y - min_y).clamp(64, 1600) as usize;
 
-            fb.resize_if_needed(w, h);
             surface.resize_if_needed(w, h);
-            fb.render(min_x, min_y, &sim.instances, &sim.shadows, sim.theme);
-            surface.present(hwnd, min_x, min_y, &fb.pixels);
+            let dw = surface.width;
+            let dh = surface.height;
+            renderer.render_into(surface.bits_mut(), dw, dh, min_x, min_y, &sim.instances, &sim.shadows, sim.theme);
+            surface.present(hwnd, min_x, min_y);
 
             let elapsed = now.elapsed();
             if elapsed < frame_budget {

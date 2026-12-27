@@ -13,7 +13,7 @@ const WIN_ARROW_OUTER: [(f32, f32); 7] = [
     (0.76, 0.58), // right wing tip
 ];
 
-/// Pre-baked cursor sprite (straight BGRA) for ultra-fast rotated blitting of 450+ cursors.
+/// Pre-baked cursor sprite (straight BGRA) for ultra-fast rotated blitting of 614+ cursors.
 struct SpriteAtlas {
     normal: Vec<u8>,
     fang: Vec<u8>,
@@ -53,7 +53,7 @@ impl SpriteAtlas {
                 (255, 255, 255),
             ),
             Theme::MatrixGreen => (
-                (22, 255, 110),  // phosphor matrix green
+                (22, 255, 110), // phosphor matrix green
                 (4, 22, 10),
                 (120, 255, 160),
                 (2, 18, 8),
@@ -65,34 +65,24 @@ impl SpriteAtlas {
     }
 }
 
-/// Premultiplied BGRA framebuffer rendered straight into the Win32 DIB section.
-pub struct FrameBuffer {
-    pub width: usize,
-    pub height: usize,
-    pub pixels: Vec<u8>,
+/// Zero-copy premultiplied BGRA renderer that draws straight into the Win32 DIB memory.
+pub struct Renderer {
     atlas: SpriteAtlas,
 }
 
-impl FrameBuffer {
-    pub fn new(width: usize, height: usize) -> Self {
+impl Renderer {
+    pub fn new() -> Self {
         Self {
-            width,
-            height,
-            pixels: vec![0u8; width * height * 4],
             atlas: SpriteAtlas::new(),
         }
     }
 
-    pub fn resize_if_needed(&mut self, width: usize, height: usize) {
-        if self.width != width || self.height != height {
-            self.width = width;
-            self.height = height;
-            self.pixels.resize(width * height * 4, 0);
-        }
-    }
-
-    pub fn render(
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_into(
         &mut self,
+        pixels: &mut [u8],
+        width: usize,
+        height: usize,
         origin_x: i32,
         origin_y: i32,
         instances: &[CursorInstance],
@@ -100,7 +90,9 @@ impl FrameBuffer {
         theme: Theme,
     ) {
         self.atlas.ensure_theme(theme);
-        self.pixels.fill(0);
+        let used = width * height * 4;
+        let buf = &mut pixels[..used];
+        buf.fill(0);
 
         // Pass 1: soft dark drop shadows (+ eerie underglow on Crimson Glitch / Matrix Green).
         let glow_rgb: Option<(u8, u8, u8)> = match theme {
@@ -111,7 +103,10 @@ impl FrameBuffer {
         };
         for (idx, s) in shadows.iter().enumerate() {
             let tint = if idx == 0 { glow_rgb } else { None };
-            self.draw_ellipse_shadow(
+            draw_ellipse_shadow(
+                buf,
+                width,
+                height,
                 s.pos.x - origin_x as f32,
                 s.pos.y - origin_y as f32,
                 s.rx,
@@ -121,7 +116,7 @@ impl FrameBuffer {
             );
         }
 
-        // Pass 2: 450+ crisp rotated Windows arrow cursors + glowing eyes.
+        // Pass 2: 614 crisp rotated Windows arrow cursors + pulsing eyes.
         let eye_rgb = match theme {
             Theme::CrimsonGlitch => (255, 24, 34),
             Theme::Win7White => (220, 36, 36),
@@ -134,10 +129,10 @@ impl FrameBuffer {
             let cy = c.pos.y - origin_y as f32;
             match c.kind {
                 SpriteKind::Normal => {
-                    blit_sprite(
-                        &mut self.pixels,
-                        self.width,
-                        self.height,
+                    blit_sprite_fp(
+                        buf,
+                        width,
+                        height,
                         &self.atlas.normal,
                         cx,
                         cy,
@@ -147,10 +142,10 @@ impl FrameBuffer {
                     );
                 }
                 SpriteKind::Fang => {
-                    blit_sprite(
-                        &mut self.pixels,
-                        self.width,
-                        self.height,
+                    blit_sprite_fp(
+                        buf,
+                        width,
+                        height,
                         &self.atlas.fang,
                         cx,
                         cy,
@@ -160,108 +155,122 @@ impl FrameBuffer {
                     );
                 }
                 SpriteKind::Eye => {
-                    self.draw_glow_eye(cx, cy, c.size * 0.5, eye_rgb, c.alpha);
+                    draw_glow_eye(buf, width, height, cx, cy, c.size * 0.5, eye_rgb, c.alpha);
                 }
             }
         }
     }
-
-    fn draw_ellipse_shadow(
-        &mut self,
-        cx: f32,
-        cy: f32,
-        rx: f32,
-        ry: f32,
-        alpha: f32,
-        tint: Option<(u8, u8, u8)>,
-    ) {
-        if rx <= 1.0 || ry <= 1.0 || alpha <= 0.01 {
-            return;
-        }
-        let x0 = ((cx - rx).floor() as i32).max(0) as usize;
-        let y0 = ((cy - ry).floor() as i32).max(0) as usize;
-        let x1 = ((cx + rx).ceil() as i32).min(self.width as i32 - 1).max(0) as usize;
-        let y1 = ((cy + ry).ceil() as i32).min(self.height as i32 - 1).max(0) as usize;
-        if x0 > x1 || y0 > y1 {
-            return;
-        }
-        let (tr, tg, tb) = match tint {
-            Some((r, g, b)) => (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0),
-            None => (0.0, 0.0, 0.0),
-        };
-        let inv_rx = 1.0 / rx;
-        let inv_ry = 1.0 / ry;
-        for y in y0..=y1 {
-            let dy = (y as f32 + 0.5 - cy) * inv_ry;
-            let dy2 = dy * dy;
-            for x in x0..=x1 {
-                let dx = (x as f32 + 0.5 - cx) * inv_rx;
-                let r2 = dx * dx + dy2;
-                if r2 >= 1.0 {
-                    continue;
-                }
-                let falloff = (1.0 - r2) * (1.0 - r2);
-                let sa = (alpha * falloff).clamp(0.0, 1.0);
-                let idx = (y * self.width + x) * 4;
-                let inv = 1.0 - sa;
-                let db = self.pixels[idx] as f32 / 255.0;
-                let dg = self.pixels[idx + 1] as f32 / 255.0;
-                let dr = self.pixels[idx + 2] as f32 / 255.0;
-                let da = self.pixels[idx + 3] as f32 / 255.0;
-                self.pixels[idx] = ((tb * sa + db * inv).min(1.0) * 255.0) as u8;
-                self.pixels[idx + 1] = ((tg * sa + dg * inv).min(1.0) * 255.0) as u8;
-                self.pixels[idx + 2] = ((tr * sa + dr * inv).min(1.0) * 255.0) as u8;
-                self.pixels[idx + 3] = ((sa + da * inv).clamp(0.0, 1.0) * 255.0) as u8;
-            }
-        }
-    }
-
-    fn draw_glow_eye(&mut self, cx: f32, cy: f32, r: f32, rgb: (u8, u8, u8), alpha: f32) {
-        let outer = r * 1.9;
-        let x0 = ((cx - outer).floor() as i32).max(0) as usize;
-        let y0 = ((cy - outer).floor() as i32).max(0) as usize;
-        let x1 = ((cx + outer).ceil() as i32).min(self.width as i32 - 1).max(0) as usize;
-        let y1 = ((cy + outer).ceil() as i32).min(self.height as i32 - 1).max(0) as usize;
-        if x0 > x1 || y0 > y1 {
-            return;
-        }
-        let sr = rgb.0 as f32 / 255.0;
-        let sg = rgb.1 as f32 / 255.0;
-        let sb = rgb.2 as f32 / 255.0;
-        for y in y0..=y1 {
-            let dy = y as f32 + 0.5 - cy;
-            for x in x0..=x1 {
-                let dx = x as f32 + 0.5 - cx;
-                let d = (dx * dx + dy * dy).sqrt();
-                if d >= outer {
-                    continue;
-                }
-                let sa = if d <= r {
-                    alpha
-                } else {
-                    let g = 1.0 - (d - r) / (outer - r);
-                    alpha * g * g * 0.55
-                };
-                // Bright hot core in center of each eye.
-                let core = if d < r * 0.45 { 0.7 } else { 0.0 };
-                let idx = (y * self.width + x) * 4;
-                let inv = 1.0 - sa;
-                let db = self.pixels[idx] as f32 / 255.0;
-                let dg = self.pixels[idx + 1] as f32 / 255.0;
-                let dr = self.pixels[idx + 2] as f32 / 255.0;
-                let da = self.pixels[idx + 3] as f32 / 255.0;
-                self.pixels[idx] = (((sb + core).min(1.0) * sa + db * inv).min(1.0) * 255.0) as u8;
-                self.pixels[idx + 1] = (((sg + core).min(1.0) * sa + dg * inv).min(1.0) * 255.0) as u8;
-                self.pixels[idx + 2] = (((sr + core).min(1.0) * sa + dr * inv).min(1.0) * 255.0) as u8;
-                self.pixels[idx + 3] = ((sa + da * inv).min(1.0) * 255.0) as u8;
-            }
-        }
-    }
-
 }
 
 #[allow(clippy::too_many_arguments)]
-fn blit_sprite(
+fn draw_ellipse_shadow(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    alpha: f32,
+    tint: Option<(u8, u8, u8)>,
+) {
+    if rx <= 1.0 || ry <= 1.0 || alpha <= 0.01 {
+        return;
+    }
+    let x0 = ((cx - rx).floor() as i32).max(0) as usize;
+    let y0 = ((cy - ry).floor() as i32).max(0) as usize;
+    let x1 = ((cx + rx).ceil() as i32).min(width as i32 - 1).max(0) as usize;
+    let y1 = ((cy + ry).ceil() as i32).min(height as i32 - 1).max(0) as usize;
+    if x0 > x1 || y0 > y1 {
+        return;
+    }
+    let (tr, tg, tb) = match tint {
+        Some((r, g, b)) => (r as u32, g as u32, b as u32),
+        None => (0u32, 0u32, 0u32),
+    };
+    let inv_rx = 1.0 / rx;
+    let inv_ry = 1.0 / ry;
+    let a_scale = alpha * 255.0;
+    for y in y0..=y1 {
+        let dy = (y as f32 + 0.5 - cy) * inv_ry;
+        let dy2 = dy * dy;
+        let row = y * width * 4;
+        for x in x0..=x1 {
+            let dx = (x as f32 + 0.5 - cx) * inv_rx;
+            let r2 = dx * dx + dy2;
+            if r2 >= 1.0 {
+                continue;
+            }
+            let f = 1.0 - r2;
+            let sa = (a_scale * f * f) as u32;
+            if sa == 0 {
+                continue;
+            }
+            let inv = 255 - sa;
+            let idx = row + x * 4;
+            pixels[idx] = ((tb * sa + pixels[idx] as u32 * inv) >> 8) as u8;
+            pixels[idx + 1] = ((tg * sa + pixels[idx + 1] as u32 * inv) >> 8) as u8;
+            pixels[idx + 2] = ((tr * sa + pixels[idx + 2] as u32 * inv) >> 8) as u8;
+            pixels[idx + 3] = (sa + ((pixels[idx + 3] as u32 * inv) >> 8)).min(255) as u8;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_glow_eye(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    rgb: (u8, u8, u8),
+    alpha: f32,
+) {
+    let outer = r * 1.9;
+    let x0 = ((cx - outer).floor() as i32).max(0) as usize;
+    let y0 = ((cy - outer).floor() as i32).max(0) as usize;
+    let x1 = ((cx + outer).ceil() as i32).min(width as i32 - 1).max(0) as usize;
+    let y1 = ((cy + outer).ceil() as i32).min(height as i32 - 1).max(0) as usize;
+    if x0 > x1 || y0 > y1 {
+        return;
+    }
+    let sr = rgb.0 as f32 / 255.0;
+    let sg = rgb.1 as f32 / 255.0;
+    let sb = rgb.2 as f32 / 255.0;
+    for y in y0..=y1 {
+        let dy = y as f32 + 0.5 - cy;
+        let row = y * width * 4;
+        for x in x0..=x1 {
+            let dx = x as f32 + 0.5 - cx;
+            let d = (dx * dx + dy * dy).sqrt();
+            if d >= outer {
+                continue;
+            }
+            let sa = if d <= r {
+                alpha
+            } else {
+                let g = 1.0 - (d - r) / (outer - r);
+                alpha * g * g * 0.55
+            };
+            let core = if d < r * 0.45 { 0.7 } else { 0.0 };
+            let idx = row + x * 4;
+            let inv = 1.0 - sa;
+            let db = pixels[idx] as f32 / 255.0;
+            let dg = pixels[idx + 1] as f32 / 255.0;
+            let dr = pixels[idx + 2] as f32 / 255.0;
+            let da = pixels[idx + 3] as f32 / 255.0;
+            pixels[idx] = (((sb + core).min(1.0) * sa + db * inv).min(1.0) * 255.0) as u8;
+            pixels[idx + 1] = (((sg + core).min(1.0) * sa + dg * inv).min(1.0) * 255.0) as u8;
+            pixels[idx + 2] = (((sr + core).min(1.0) * sa + dr * inv).min(1.0) * 255.0) as u8;
+            pixels[idx + 3] = ((sa + da * inv).min(1.0) * 255.0) as u8;
+        }
+    }
+}
+
+/// 16.16 fixed-point integer sprite blitter with opaque-pixel fast path.
+#[allow(clippy::too_many_arguments)]
+fn blit_sprite_fp(
     pixels: &mut [u8],
     width: usize,
     height: usize,
@@ -275,8 +284,7 @@ fn blit_sprite(
     if size <= 1.0 || alpha <= 0.01 {
         return;
     }
-    let half = size * 0.5;
-    let bound = half * 1.42;
+    let bound = size * 0.71;
     let x0 = ((cx - bound).floor() as i32).max(0) as usize;
     let y0 = ((cy - bound).floor() as i32).max(0) as usize;
     let x1 = ((cx + bound).ceil() as i32).min(width as i32 - 1).max(0) as usize;
@@ -285,49 +293,57 @@ fn blit_sprite(
         return;
     }
 
-    let cos_a = (-angle).cos();
-    let sin_a = (-angle).sin();
+    const FP: f32 = 65536.0;
     let inv_size = (SPRITE_SZ as f32) / size;
-    let s_half = SPRITE_SZ as f32 * 0.5;
-    let max_s = (SPRITE_SZ - 1) as i32;
+    let du_dx = ((-angle).cos() * inv_size * FP) as i32;
+    let dv_dx = ((-angle).sin() * inv_size * FP) as i32;
+    let du_dy = -dv_dx;
+    let dv_dy = du_dx;
+    let s_half = SPRITE_SZ as f32 * 0.5 * FP;
+
+    let start_dx = x0 as f32 + 0.5 - cx;
+    let start_dy = y0 as f32 + 0.5 - cy;
+    let mut row_u = (start_dx * du_dx as f32 + start_dy * du_dy as f32 + s_half) as i32;
+    let mut row_v = (start_dx * dv_dx as f32 + start_dy * dv_dy as f32 + s_half) as i32;
+
+    let alpha_u8 = (alpha.clamp(0.0, 1.0) * 255.0) as u32;
+    let max_s = (SPRITE_SZ as i32) << 16;
 
     for y in y0..=y1 {
-        let dy = y as f32 + 0.5 - cy;
-        for x in x0..=x1 {
-            let dx = x as f32 + 0.5 - cx;
-            let u = (dx * cos_a - dy * sin_a) * inv_size + s_half;
-            let v = (dx * sin_a + dy * cos_a) * inv_size + s_half;
-            let iu = u as i32;
-            let iv = v as i32;
-            if iu < 0 || iv < 0 || iu > max_s || iv > max_s {
-                continue;
+        let mut u = row_u;
+        let mut v = row_v;
+        let mut idx = (y * width + x0) * 4;
+        for _ in x0..=x1 {
+            if u >= 0 && v >= 0 && u < max_s && v < max_s {
+                let sidx = (((v >> 16) as usize) * SPRITE_SZ + ((u >> 16) as usize)) * 4;
+                let sa_raw = sprite[sidx + 3] as u32;
+                if sa_raw != 0 {
+                    let sa = (sa_raw * alpha_u8) >> 8;
+                    if sa >= 254 {
+                        pixels[idx] = sprite[sidx];
+                        pixels[idx + 1] = sprite[sidx + 1];
+                        pixels[idx + 2] = sprite[sidx + 2];
+                        pixels[idx + 3] = 255;
+                    } else if sa != 0 {
+                        let inv = 255 - sa;
+                        pixels[idx] = ((sprite[sidx] as u32 * sa + pixels[idx] as u32 * inv) >> 8) as u8;
+                        pixels[idx + 1] = ((sprite[sidx + 1] as u32 * sa + pixels[idx + 1] as u32 * inv) >> 8) as u8;
+                        pixels[idx + 2] = ((sprite[sidx + 2] as u32 * sa + pixels[idx + 2] as u32 * inv) >> 8) as u8;
+                        pixels[idx + 3] = (sa + ((pixels[idx + 3] as u32 * inv) >> 8)).min(255) as u8;
+                    }
+                }
             }
-            let sidx = (iv as usize * SPRITE_SZ + iu as usize) * 4;
-            let sa = (sprite[sidx + 3] as f32 / 255.0) * alpha;
-            if sa <= 0.004 {
-                continue;
-            }
-            let sb = sprite[sidx] as f32 / 255.0;
-            let sg = sprite[sidx + 1] as f32 / 255.0;
-            let sr = sprite[sidx + 2] as f32 / 255.0;
-
-            let idx = (y * width + x) * 4;
-            let inv = 1.0 - sa;
-            let db = pixels[idx] as f32 / 255.0;
-            let dg = pixels[idx + 1] as f32 / 255.0;
-            let dr = pixels[idx + 2] as f32 / 255.0;
-            let da = pixels[idx + 3] as f32 / 255.0;
-            pixels[idx] = ((sb * sa + db * inv).min(1.0) * 255.0) as u8;
-            pixels[idx + 1] = ((sg * sa + dg * inv).min(1.0) * 255.0) as u8;
-            pixels[idx + 2] = ((sr * sa + dr * inv).min(1.0) * 255.0) as u8;
-            pixels[idx + 3] = ((sa + da * inv).min(1.0) * 255.0) as u8;
+            u = u.wrapping_add(du_dx);
+            v = v.wrapping_add(dv_dx);
+            idx += 4;
         }
+        row_u = row_u.wrapping_add(du_dy);
+        row_v = row_v.wrapping_add(dv_dy);
     }
 }
 
 fn bake_cursor_sprite(buf: &mut [u8], fill: (u8, u8, u8), border: (u8, u8, u8)) {
     buf.fill(0);
-    // Inset inner polygon to leave a crisp heavy ink outline.
     let mut inner = [(0.0f32, 0.0f32); 7];
     let cx = 0.44f32;
     let cy = 0.50f32;
@@ -335,7 +351,6 @@ fn bake_cursor_sprite(buf: &mut [u8], fill: (u8, u8, u8), border: (u8, u8, u8)) 
         inner[i] = (cx + (px - cx) * 0.72, cy + (py - cy) * 0.72);
     }
 
-    // 4x4 supersampled rasterization into BGRA straight-alpha sprite.
     for y in 0..SPRITE_SZ {
         for x in 0..SPRITE_SZ {
             let mut outer_hits = 0u8;
@@ -357,7 +372,6 @@ fn bake_cursor_sprite(buf: &mut [u8], fill: (u8, u8, u8), border: (u8, u8, u8)) 
             }
             let alpha = outer_hits as f32 / 16.0;
             let f_mix = inner_hits as f32 / outer_hits as f32;
-            // Subtle vertical shading inside the arrow body for depth.
             let shade = 1.0 - (y as f32 / SPRITE_SZ as f32) * 0.14;
             let r = (border.0 as f32 * (1.0 - f_mix) + fill.0 as f32 * shade * f_mix).clamp(0.0, 255.0);
             let g = (border.1 as f32 * (1.0 - f_mix) + fill.1 as f32 * shade * f_mix).clamp(0.0, 255.0);
