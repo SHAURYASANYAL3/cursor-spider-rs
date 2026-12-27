@@ -312,6 +312,29 @@ fn add_tray_icon(hwnd: HWND) -> NOTIFYICONDATAW {
     nid
 }
 
+/// Load Windows Navigation Start.wav and amplify its very quiet (2.8% peak) PCM samples
+/// so footsteps are clearly audible on normal speakers/headphones.
+fn load_footstep_wav() -> Option<Vec<u8>> {
+    let mut wav = std::fs::read(r"C:\Windows\Media\Windows Navigation Start.wav").ok()?;
+    // Find the "data" subchunk so we only amplify PCM samples.
+    let search_end = wav.len().saturating_sub(8).min(256);
+    if let Some(pos) = (12..search_end).find(|&i| &wav[i..i + 4] == b"data") {
+        let data_len = u32::from_le_bytes([wav[pos + 4], wav[pos + 5], wav[pos + 6], wav[pos + 7]]) as usize;
+        let start = pos + 8;
+        let end = (start + data_len).min(wav.len());
+        let mut i = start;
+        while i + 1 < end {
+            let s = i16::from_le_bytes([wav[i], wav[i + 1]]) as i32;
+            let boosted = (s * 14).clamp(-20_000, 20_000) as i16;
+            let b = boosted.to_le_bytes();
+            wav[i] = b[0];
+            wav[i + 1] = b[1];
+            i += 2;
+        }
+    }
+    Some(wav)
+}
+
 fn main() {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -371,9 +394,8 @@ fn main() {
         let mut sim = SpiderSim::new(start, bounds);
         let mut renderer = Renderer::new();
 
-        // Preload tiny Windows click WAV once (~11 KB) so footsteps play from memory with zero lag.
-        let step_wav_bytes: Option<Vec<u8>> =
-            std::fs::read(r"C:\Windows\Media\Windows Navigation Start.wav").ok();
+        // Preload & amplify the tiny Windows click WAV once (~11 KB) into memory.
+        let step_wav_bytes: Option<Vec<u8>> = load_footstep_wav();
         let mut muted = false;
         let mut last_step = Instant::now();
         let mut msg: MSG = std::mem::zeroed();
