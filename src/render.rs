@@ -1,6 +1,6 @@
 use crate::sim::{CursorInstance, ShadowBlob, SpriteKind, Theme};
 
-const SPRITE_SZ: usize = 48;
+const SPRITE_SZ: usize = 56;
 
 /// Classic Windows 7 arrow cursor polygon in normalized [0..1] sprite coords (tip at top-left).
 const WIN_ARROW_OUTER: [(f32, f32); 7] = [
@@ -102,14 +102,21 @@ impl FrameBuffer {
         self.atlas.ensure_theme(theme);
         self.pixels.fill(0);
 
-        // Pass 1: soft elliptical drop shadows under body & leg joints.
-        for s in shadows {
+        // Pass 1: soft dark drop shadows (+ eerie crimson underglow on Brutal theme).
+        let glow_rgb: Option<(u8, u8, u8)> = match theme {
+            Theme::Brutal => Some((145, 8, 16)),
+            Theme::Neon => Some((0, 140, 175)),
+            _ => None,
+        };
+        for (idx, s) in shadows.iter().enumerate() {
+            let tint = if idx == 0 { glow_rgb } else { None };
             self.draw_ellipse_shadow(
                 s.pos.x - origin_x as f32,
                 s.pos.y - origin_y as f32,
                 s.rx,
                 s.ry,
                 s.alpha,
+                tint,
             );
         }
 
@@ -158,7 +165,15 @@ impl FrameBuffer {
         }
     }
 
-    fn draw_ellipse_shadow(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, alpha: f32) {
+    fn draw_ellipse_shadow(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        rx: f32,
+        ry: f32,
+        alpha: f32,
+        tint: Option<(u8, u8, u8)>,
+    ) {
         if rx <= 1.0 || ry <= 1.0 || alpha <= 0.01 {
             return;
         }
@@ -169,6 +184,10 @@ impl FrameBuffer {
         if x0 > x1 || y0 > y1 {
             return;
         }
+        let (tr, tg, tb) = match tint {
+            Some((r, g, b)) => (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0),
+            None => (0.0, 0.0, 0.0),
+        };
         let inv_rx = 1.0 / rx;
         let inv_ry = 1.0 / ry;
         for y in y0..=y1 {
@@ -184,10 +203,13 @@ impl FrameBuffer {
                 let sa = (alpha * falloff).clamp(0.0, 1.0);
                 let idx = (y * self.width + x) * 4;
                 let inv = 1.0 - sa;
-                self.pixels[idx] = (self.pixels[idx] as f32 * inv) as u8;
-                self.pixels[idx + 1] = (self.pixels[idx + 1] as f32 * inv) as u8;
-                self.pixels[idx + 2] = (self.pixels[idx + 2] as f32 * inv) as u8;
+                let db = self.pixels[idx] as f32 / 255.0;
+                let dg = self.pixels[idx + 1] as f32 / 255.0;
+                let dr = self.pixels[idx + 2] as f32 / 255.0;
                 let da = self.pixels[idx + 3] as f32 / 255.0;
+                self.pixels[idx] = ((tb * sa + db * inv).min(1.0) * 255.0) as u8;
+                self.pixels[idx + 1] = ((tg * sa + dg * inv).min(1.0) * 255.0) as u8;
+                self.pixels[idx + 2] = ((tr * sa + dr * inv).min(1.0) * 255.0) as u8;
                 self.pixels[idx + 3] = ((sa + da * inv).clamp(0.0, 1.0) * 255.0) as u8;
             }
         }
@@ -309,7 +331,7 @@ fn bake_cursor_sprite(buf: &mut [u8], fill: (u8, u8, u8), border: (u8, u8, u8)) 
     let cx = 0.44f32;
     let cy = 0.50f32;
     for (i, (px, py)) in WIN_ARROW_OUTER.into_iter().enumerate() {
-        inner[i] = (cx + (px - cx) * 0.78, cy + (py - cy) * 0.78);
+        inner[i] = (cx + (px - cx) * 0.72, cy + (py - cy) * 0.72);
     }
 
     // 4x4 supersampled rasterization into BGRA straight-alpha sprite.

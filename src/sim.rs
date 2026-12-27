@@ -152,16 +152,16 @@ pub struct SpiderSim {
     rng: u64,
 
     body_seeds: Vec<BodySeed>,
-    strays: [StrayCursor; 10],
+    strays: [StrayCursor; 14],
     legs: [Leg; 8],
 
     pub instances: Vec<CursorInstance>,
     pub shadows: Vec<ShadowBlob>,
 }
 
-const INTRO_DURATION: f32 = 2.15;
-const BODY_COUNT: usize = 185;
-const LEG_CURSORS: usize = 32;
+const INTRO_DURATION: f32 = 2.0;
+const BODY_COUNT: usize = 240;
+const LEG_CURSORS: usize = 40;
 
 impl SpiderSim {
     pub fn new(start: Vec2, bounds: (f32, f32, f32, f32)) -> Self {
@@ -175,23 +175,25 @@ impl SpiderSim {
             ((x >> 40) as f32) / ((1u32 << 24) as f32)
         };
 
-        // 185 boiling Fibonacci-packed cursors forming the spiky pear-shaped abdomen/thorax.
+        // 240 boiling Fibonacci-packed cursors forming a spiked armored abdomen/thorax.
         let mut body_seeds = Vec::with_capacity(BODY_COUNT);
-        let rx = 54.0f32;
-        let ry = 74.0f32;
+        let rx = 58.0f32;
+        let ry = 80.0f32;
         let golden = PI * (3.0 - 5.0f32.sqrt());
         for i in 0..BODY_COUNT {
             let frac = (i as f32 + 0.5) / BODY_COUNT as f32;
             let r = frac.sqrt();
             let ang = i as f32 * golden;
-            let lx = ang.cos() * r * rx * (0.92 + 0.16 * ang.sin());
-            let ly = ang.sin() * r * ry;
-            let base_size = lerp(24.0, 32.0, next_f(&mut rng)) * (1.08 - 0.16 * r);
+            // Outer rim gets jagged carapace spikes for a terrifying silhouette.
+            let spike = if r > 0.78 { 1.0 + 0.22 * (ang * 7.0).sin().abs() } else { 1.0 };
+            let lx = ang.cos() * r * rx * spike * (0.90 + 0.20 * ang.sin());
+            let ly = ang.sin() * r * ry * spike;
+            let base_size = lerp(25.0, 35.0, next_f(&mut rng)) * (1.10 - 0.14 * r);
             let out_rot = (ly - 12.0).atan2(lx) + PI * 0.5;
-            let rot_off = angle_wrap(out_rot * 0.44 + lerp(-0.45, 0.45, next_f(&mut rng)));
+            let rot_off = angle_wrap(out_rot * 0.58 + lerp(-0.55, 0.55, next_f(&mut rng)));
             let phase = next_f(&mut rng) * TAU;
-            let scatter_x = lerp(-240.0, 240.0, next_f(&mut rng));
-            let scatter_y = lerp(-240.0, 240.0, next_f(&mut rng));
+            let scatter_x = lerp(-260.0, 260.0, next_f(&mut rng));
+            let scatter_y = lerp(-260.0, 260.0, next_f(&mut rng));
             body_seeds.push(BodySeed {
                 lx,
                 ly,
@@ -203,39 +205,39 @@ impl SpiderSim {
             });
         }
 
-        // 10 live scurrying stray micro-cursors trailing beneath/around the body.
+        // 14 live scurrying stray micro-cursors trailing beneath/around the body.
         let mut strays = [StrayCursor {
             ox: 0.0,
             oy: 0.0,
             phase: 0.0,
             size: 24.0,
-        }; 10];
+        }; 14];
         for (i, st) in strays.iter_mut().enumerate() {
-            let ang = (i as f32 / 10.0) * TAU + lerp(-0.3, 0.3, next_f(&mut rng));
-            let dist = lerp(80.0, 160.0, next_f(&mut rng));
+            let ang = (i as f32 / 14.0) * TAU + lerp(-0.3, 0.3, next_f(&mut rng));
+            let dist = lerp(85.0, 178.0, next_f(&mut rng));
             *st = StrayCursor {
-                ox: ang.cos() * dist * 0.85,
-                oy: ang.sin() * dist + 42.0,
+                ox: ang.cos() * dist * 0.88,
+                oy: ang.sin() * dist + 44.0,
                 phase: next_f(&mut rng) * TAU,
-                size: lerp(22.0, 29.0, next_f(&mut rng)),
+                size: lerp(22.0, 30.0, next_f(&mut rng)),
             };
         }
 
-        // 8 dramatic asymmetric predatory legs (0 = UP / -Y forward).
+        // 8 massive predatory legs (0 = UP / -Y forward), wider & more menacing reach.
         // (gait_group, root_x, root_y, rest_x, rest_y, l1, l2, bend_sign)
         let specs: [(usize, f32, f32, f32, f32, f32, f32, f32); 8] = [
-            // Front hunter spears (long menacing reach!)
-            (0, -28.0, -44.0, -96.0, -222.0, 98.0, 110.0, 1.0),
-            (1, 28.0, -46.0, 116.0, -258.0, 120.0, 126.0, -1.0),
-            // Mid-front wide sweep
-            (1, -42.0, -16.0, -184.0, -68.0, 80.0, 88.0, 1.0),
-            (0, 42.0, -16.0, 190.0, -86.0, 86.0, 94.0, -1.0),
-            // Mid-rear wide sweep
-            (0, -42.0, 14.0, -178.0, 74.0, 80.0, 88.0, -1.0),
-            (1, 42.0, 14.0, 178.0, 70.0, 80.0, 88.0, 1.0),
-            // Rear long anchor legs
-            (1, -34.0, 40.0, -124.0, 206.0, 96.0, 108.0, -1.0),
-            (0, 34.0, 40.0, 128.0, 222.0, 104.0, 116.0, 1.0),
+            // Front hunter scythes (extra long & asymmetric!)
+            (0, -30.0, -48.0, -108.0, -252.0, 112.0, 126.0, 1.0),
+            (1, 30.0, -50.0, 128.0, -284.0, 132.0, 140.0, -1.0),
+            // Mid-front wide sweeping spears
+            (1, -44.0, -16.0, -206.0, -76.0, 90.0, 98.0, 1.0),
+            (0, 44.0, -16.0, 212.0, -94.0, 96.0, 104.0, -1.0),
+            // Mid-rear wide sweeping spears
+            (0, -44.0, 16.0, -198.0, 82.0, 90.0, 98.0, -1.0),
+            (1, 44.0, 16.0, 198.0, 78.0, 90.0, 98.0, 1.0),
+            // Rear anchor legs
+            (1, -36.0, 44.0, -138.0, 224.0, 106.0, 118.0, -1.0),
+            (0, 36.0, 44.0, 142.0, 240.0, 114.0, 126.0, 1.0),
         ];
 
         let mut legs = [Leg {
@@ -590,15 +592,15 @@ impl SpiderSim {
         };
         let breathe = 1.0 + 0.025 * (self.time * 3.1).sin();
 
-        // 1. Dark ambient body shadow.
+        // 1. Dark ambient body shadow + larger menacing core footprint.
         self.shadows.push(ShadowBlob {
             pos: Vec2::new(
                 self.pos.x - 10.0 * self.scale,
-                self.pos.y + 22.0 * self.scale,
+                self.pos.y + 24.0 * self.scale,
             ),
-            rx: 68.0 * self.scale * asm_body,
-            ry: 84.0 * self.scale * asm_body,
-            alpha: 0.40 * asm_body,
+            rx: 82.0 * self.scale * asm_body,
+            ry: 102.0 * self.scale * asm_body,
+            alpha: 0.48 * asm_body,
         });
 
         // 2. 8 sweeping serrated cursor IK legs (32 overlapping cursors per leg!).
@@ -653,8 +655,8 @@ impl SpiderSim {
                     let ty = 2.0 * om * (ctrl.y - knee.y) + 2.0 * s * (foot.y - ctrl.y);
                     (pt, ty.atan2(tx))
                 };
-                let size = lerp(33.0, 15.0, u.powf(0.76)) * self.scale;
-                let shiv = (self.time * 12.0 + j as f32 * 0.65 + leg.idx as f32).sin() * 0.045;
+                let size = lerp(36.0, 14.0, u.powf(0.72)) * self.scale;
+                let shiv = (self.time * 14.0 + j as f32 * 0.65 + leg.idx as f32).sin() * 0.055;
                 self.instances.push(CursorInstance {
                     pos: pt,
                     size,
@@ -662,6 +664,20 @@ impl SpiderSim {
                     alpha: leg_ext,
                     kind: SpriteKind::Normal,
                 });
+                // Razor-thorn spikes jutting off knee & mid-tibia joints.
+                if j == 16 || j == 24 {
+                    let thorn_pos = Vec2::new(
+                        pt.x + perp.x * 16.0 * self.scale,
+                        pt.y + perp.y * 16.0 * self.scale,
+                    );
+                    self.instances.push(CursorInstance {
+                        pos: thorn_pos,
+                        size: 20.0 * self.scale,
+                        angle: tang + PI * 0.15 * leg.bend_sign,
+                        alpha: leg_ext,
+                        kind: SpriteKind::Fang,
+                    });
+                }
                 if j % 5 == 0 {
                     let sh_off = (13.0 + leg.lift * 0.6) * self.scale;
                     self.shadows.push(ShadowBlob {
@@ -674,19 +690,26 @@ impl SpiderSim {
             }
         }
 
-        // 3. Brutal curved fang mandibles (chelicerae) snapping at the front.
-        if asm_body > 0.4 {
-            let snap = ((self.time * 4.5).sin() * 0.5 + 0.5) * 0.22;
+        // 3. Long curved scythe fang mandibles (chelicerae) snapping menacingly.
+        if asm_body > 0.35 {
+            let aggro = if matches!(self.ai_state, AiState::Chase | AiState::Inspect) {
+                1.0
+            } else {
+                0.45
+            };
+            let snap = ((self.time * 5.8).sin() * 0.5 + 0.5) * 0.36 * aggro;
             for side in [-1.0f32, 1.0f32] {
-                for j in 0..5 {
-                    let u = j as f32 / 4.0;
-                    let fx = side * (16.0 - u * 10.0) * self.scale * (1.0 + snap * (1.0 - u));
-                    let fy = (-66.0 - u * 44.0) * self.scale;
+                for j in 0..8 {
+                    let u = j as f32 / 7.0;
+                    // Curve outward then hook brutally inward like twin scythes.
+                    let curve = (u * PI).sin() * 20.0;
+                    let fx = side * (16.0 + curve - u * 12.0) * self.scale * (1.0 + snap * (1.0 - u * 0.4));
+                    let fy = (-66.0 - u * 64.0) * self.scale;
                     let w = self.local_to_world(Vec2::new(fx, fy));
                     self.instances.push(CursorInstance {
                         pos: w,
-                        size: lerp(24.0, 14.0, u) * self.scale,
-                        angle: self.heading + side * (-0.35 + u * 0.65) + PI * 0.05,
+                        size: lerp(28.0, 14.0, u) * self.scale,
+                        angle: self.heading + side * (-0.42 + u * 0.88) + PI * 0.06,
                         alpha: asm_body,
                         kind: SpriteKind::Fang,
                     });
@@ -724,22 +747,25 @@ impl SpiderSim {
             });
         }
 
-        // 6. Menacing arachnid eye cluster peeking out of the front swarm.
-        if asm_body > 0.7 {
-            let eye_alpha = ((asm_body - 0.7) / 0.3).clamp(0.0, 1.0);
-            let eyes: [(f32, f32, f32); 6] = [
-                (-11.0, -54.0, 9.5),
-                (11.0, -54.0, 9.5),
-                (-22.0, -48.0, 6.5),
-                (22.0, -48.0, 6.5),
-                (-7.0, -64.0, 5.5),
-                (7.0, -64.0, 5.5),
+        // 6. Terrifying 8-eye predator cluster with pulsing blood-red glare.
+        if asm_body > 0.65 {
+            let eye_alpha = ((asm_body - 0.65) / 0.35).clamp(0.0, 1.0);
+            let pulse = 0.92 + 0.14 * (self.time * 4.8).sin();
+            let eyes: [(f32, f32, f32); 8] = [
+                (-12.0, -56.0, 12.0),
+                (12.0, -56.0, 12.0),
+                (-25.0, -48.0, 8.0),
+                (25.0, -48.0, 8.0),
+                (-8.0, -68.0, 7.0),
+                (8.0, -68.0, 7.0),
+                (-31.0, -39.0, 5.5),
+                (31.0, -39.0, 5.5),
             ];
             for (ex, ey, es) in eyes {
                 let w = self.local_to_world(Vec2::new(ex, ey));
                 self.instances.push(CursorInstance {
                     pos: w,
-                    size: es * self.scale,
+                    size: es * pulse * self.scale,
                     angle: 0.0,
                     alpha: eye_alpha,
                     kind: SpriteKind::Eye,
@@ -838,14 +864,14 @@ mod tests {
     }
 
     #[test]
-    fn swarm_assembles_over_450_cursors() {
+    fn swarm_assembles_over_600_cursors() {
         let bounds = (0.0, 0.0, 1920.0, 1080.0);
         let mut sim = SpiderSim::new(Vec2::new(960.0, 540.0), bounds);
         for _ in 0..160 {
             sim.update(1.0 / 60.0, Vec2::new(960.0, 540.0));
         }
-        // 8*32 legs + 10 fangs + 10 strays + 185 body + 6 eyes = 467 cursors.
-        assert_eq!(sim.instances.len(), 467);
+        // 8*40 legs + 16 thorns + 16 fangs + 14 strays + 240 body + 8 eyes = 614 cursors.
+        assert_eq!(sim.instances.len(), 614);
         assert!(sim.pos.x >= bounds.0 && sim.pos.x <= bounds.2);
     }
 }
