@@ -42,6 +42,7 @@ const WM_TRAY: u32 = WM_APP + 1;
 const ID_MODE_HUNTER: usize = 1001;
 const ID_MODE_STALKER: usize = 1002;
 const ID_MODE_WANDER: usize = 1003;
+const ID_THEME_BRUTAL: usize = 1010;
 const ID_THEME_CLASSIC: usize = 1011;
 const ID_THEME_AERO: usize = 1012;
 const ID_THEME_NEON: usize = 1013;
@@ -130,9 +131,10 @@ unsafe fn show_tray_menu(hwnd: HWND) {
     AppendMenuW(menu, check(mode == 2), ID_MODE_WANDER, wide("Mode: Wander").as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
 
-    AppendMenuW(menu, check(theme == 0), ID_THEME_CLASSIC, wide("Theme: Classic").as_ptr());
-    AppendMenuW(menu, check(theme == 1), ID_THEME_AERO, wide("Theme: Aero").as_ptr());
-    AppendMenuW(menu, check(theme == 2), ID_THEME_NEON, wide("Theme: Neon").as_ptr());
+    AppendMenuW(menu, check(theme == 0), ID_THEME_BRUTAL, wide("Theme: Brutal (Blood/Bone)").as_ptr());
+    AppendMenuW(menu, check(theme == 1), ID_THEME_CLASSIC, wide("Theme: Classic Win7").as_ptr());
+    AppendMenuW(menu, check(theme == 2), ID_THEME_AERO, wide("Theme: Aero").as_ptr());
+    AppendMenuW(menu, check(theme == 3), ID_THEME_NEON, wide("Theme: Neon").as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
 
     AppendMenuW(menu, check(size == 0), ID_SIZE_SMALL, wide("Size: Small").as_ptr());
@@ -384,28 +386,32 @@ fn main() {
                     sim.mode = AiMode::Wander;
                     UI_MODE.with(|c| c.set(2));
                 }
+                ID_THEME_BRUTAL => {
+                    sim.theme = Theme::Brutal;
+                    UI_THEME.with(|c| c.set(0));
+                }
                 ID_THEME_CLASSIC => {
                     sim.theme = Theme::Classic;
-                    UI_THEME.with(|c| c.set(0));
+                    UI_THEME.with(|c| c.set(1));
                 }
                 ID_THEME_AERO => {
                     sim.theme = Theme::Aero;
-                    UI_THEME.with(|c| c.set(1));
+                    UI_THEME.with(|c| c.set(2));
                 }
                 ID_THEME_NEON => {
                     sim.theme = Theme::Neon;
-                    UI_THEME.with(|c| c.set(2));
+                    UI_THEME.with(|c| c.set(3));
                 }
                 ID_SIZE_SMALL => {
-                    sim.scale = 0.75;
+                    sim.scale = 0.55;
                     UI_SIZE.with(|c| c.set(0));
                 }
                 ID_SIZE_MEDIUM => {
-                    sim.scale = 1.0;
+                    sim.scale = 0.78;
                     UI_SIZE.with(|c| c.set(1));
                 }
                 ID_SIZE_LARGE => {
-                    sim.scale = 1.35;
+                    sim.scale = 1.05;
                     UI_SIZE.with(|c| c.set(2));
                 }
                 ID_TOGGLE_TUG => {
@@ -436,7 +442,7 @@ fn main() {
 
             fb.resize_if_needed(w, h);
             surface.resize_if_needed(w, h);
-            fb.render(min_x, min_y, &sim.instances, sim.theme);
+            fb.render(min_x, min_y, &sim.instances, &sim.shadows, sim.theme);
             surface.present(hwnd, min_x, min_y, &fb.pixels);
 
             let elapsed = now.elapsed();

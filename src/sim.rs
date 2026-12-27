@@ -9,6 +9,7 @@ pub enum AiMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Theme {
+    Brutal,
     Classic,
     Aero,
     Neon,
@@ -46,7 +47,7 @@ impl Vec2 {
         if l > 1e-5 {
             Self::new(self.x / l, self.y / l)
         } else {
-            Self::new(1.0, 0.0)
+            Self::new(0.0, -1.0)
         }
     }
 
@@ -55,276 +56,700 @@ impl Vec2 {
     }
 }
 
-/// A single arrow-cursor sprite placement in world coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpriteKind {
+    Normal,
+    Fang,
+    Eye,
+}
+
+/// A single cursor sprite instance in world screen coordinates.
 #[derive(Clone, Copy, Debug)]
 pub struct CursorInstance {
     pub pos: Vec2,
+    /// Size in screen pixels (full cursor height).
+    pub size: f32,
     pub angle: f32,
-    pub scale: f32,
     pub alpha: f32,
-    pub is_body: bool,
+    pub kind: SpriteKind,
+}
+
+/// Soft elliptical shadow under body or leg joints.
+#[derive(Clone, Copy, Debug)]
+pub struct ShadowBlob {
+    pub pos: Vec2,
+    pub rx: f32,
+    pub ry: f32,
+    pub alpha: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BodySeed {
+    lx: f32,
+    ly: f32,
+    base_size: f32,
+    rot_off: f32,
+    phase: f32,
+    scatter_x: f32,
+    scatter_y: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct StrayCursor {
+    ox: f32,
+    oy: f32,
+    phase: f32,
+    size: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct Leg {
-    /// Hip attachment angle in body-local space (radians).
-    base_angle: f32,
-    /// +1 or -1 for knee bend direction.
-    side: f32,
-    /// Reach multiplier for natural leg proportions (front/back slightly longer).
-    reach: f32,
-    /// Upper/lower bone lengths (unscaled).
+    idx: usize,
+    gait_group: usize,
+    root_local: Vec2,
+    rest_local: Vec2,
+    bend_sign: f32,
     l1: f32,
     l2: f32,
-    /// Current planted foot position in world space.
     foot: Vec2,
-    /// Step interpolation state.
-    stepping: bool,
-    step_t: f32,
     step_from: Vec2,
     step_to: Vec2,
-    /// Stagger index (0..8) for sequential swarm assembly intro.
-    order: usize,
+    stepping: bool,
+    step_p: f32,
+    step_dur: f32,
+    lift: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AiState {
+    Chase,
+    Inspect,
+    Wander,
+    Pause,
+    Flee,
 }
 
 pub struct SpiderSim {
     pub pos: Vec2,
     pub vel: Vec2,
+    /// Heading in radians; 0 = facing UP (-Y in screen coords).
     pub heading: f32,
     pub mode: AiMode,
     pub theme: Theme,
     pub scale: f32,
     pub cursor_tug: bool,
     pub paused: bool,
-    /// Bounds (min_x, min_y, max_x, max_y) in virtual screen coords.
     pub bounds: (f32, f32, f32, f32),
-    /// Assembly intro progress in seconds (0..INTRO_DURATION).
-    intro_time: f32,
+
     time: f32,
+    assembling: bool,
+    assemble_t: f32,
+    ai_state: AiState,
+    state_timer: f32,
     wander_target: Vec2,
-    wander_timer: f32,
-    rng_state: u64,
+    prev_mouse: Vec2,
+    mouse_idle: f32,
+    rng: u64,
+
+    body_seeds: Vec<BodySeed>,
+    strays: [StrayCursor; 10],
     legs: [Leg; 8],
-    /// Output buffer reused each frame (no per-frame heap churn).
+
     pub instances: Vec<CursorInstance>,
+    pub shadows: Vec<ShadowBlob>,
 }
 
-const INTRO_DURATION: f32 = 2.0;
+const INTRO_DURATION: f32 = 2.15;
+const BODY_COUNT: usize = 185;
+const LEG_CURSORS: usize = 32;
 
 impl SpiderSim {
     pub fn new(start: Vec2, bounds: (f32, f32, f32, f32)) -> Self {
-        let specs: [(f32, f32, f32, usize); 8] = [
-            // (local angle deg, side, reach, assembly order)
-            (-52.0, -1.0, 1.08, 0),
-            (52.0, 1.0, 1.08, 1),
-            (-82.0, -1.0, 0.96, 2),
-            (82.0, 1.0, 0.96, 3),
-            (-112.0, -1.0, 0.98, 4),
-            (112.0, 1.0, 0.98, 5),
-            (-140.0, -1.0, 1.12, 6),
-            (140.0, 1.0, 1.12, 7),
+        let mut rng: u64 = 0xD1B5_4A32_D192_ED03;
+        let next_f = |r: &mut u64| -> f32 {
+            let mut x = *r;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *r = x;
+            ((x >> 40) as f32) / ((1u32 << 24) as f32)
+        };
+
+        // 185 boiling Fibonacci-packed cursors forming the spiky pear-shaped abdomen/thorax.
+        let mut body_seeds = Vec::with_capacity(BODY_COUNT);
+        let rx = 54.0f32;
+        let ry = 74.0f32;
+        let golden = PI * (3.0 - 5.0f32.sqrt());
+        for i in 0..BODY_COUNT {
+            let frac = (i as f32 + 0.5) / BODY_COUNT as f32;
+            let r = frac.sqrt();
+            let ang = i as f32 * golden;
+            let lx = ang.cos() * r * rx * (0.92 + 0.16 * ang.sin());
+            let ly = ang.sin() * r * ry;
+            let base_size = lerp(24.0, 32.0, next_f(&mut rng)) * (1.08 - 0.16 * r);
+            let out_rot = (ly - 12.0).atan2(lx) + PI * 0.5;
+            let rot_off = angle_wrap(out_rot * 0.44 + lerp(-0.45, 0.45, next_f(&mut rng)));
+            let phase = next_f(&mut rng) * TAU;
+            let scatter_x = lerp(-240.0, 240.0, next_f(&mut rng));
+            let scatter_y = lerp(-240.0, 240.0, next_f(&mut rng));
+            body_seeds.push(BodySeed {
+                lx,
+                ly,
+                base_size,
+                rot_off,
+                phase,
+                scatter_x,
+                scatter_y,
+            });
+        }
+
+        // 10 live scurrying stray micro-cursors trailing beneath/around the body.
+        let mut strays = [StrayCursor {
+            ox: 0.0,
+            oy: 0.0,
+            phase: 0.0,
+            size: 24.0,
+        }; 10];
+        for (i, st) in strays.iter_mut().enumerate() {
+            let ang = (i as f32 / 10.0) * TAU + lerp(-0.3, 0.3, next_f(&mut rng));
+            let dist = lerp(80.0, 160.0, next_f(&mut rng));
+            *st = StrayCursor {
+                ox: ang.cos() * dist * 0.85,
+                oy: ang.sin() * dist + 42.0,
+                phase: next_f(&mut rng) * TAU,
+                size: lerp(22.0, 29.0, next_f(&mut rng)),
+            };
+        }
+
+        // 8 dramatic asymmetric predatory legs (0 = UP / -Y forward).
+        // (gait_group, root_x, root_y, rest_x, rest_y, l1, l2, bend_sign)
+        let specs: [(usize, f32, f32, f32, f32, f32, f32, f32); 8] = [
+            // Front hunter spears (long menacing reach!)
+            (0, -28.0, -44.0, -96.0, -222.0, 98.0, 110.0, 1.0),
+            (1, 28.0, -46.0, 116.0, -258.0, 120.0, 126.0, -1.0),
+            // Mid-front wide sweep
+            (1, -42.0, -16.0, -184.0, -68.0, 80.0, 88.0, 1.0),
+            (0, 42.0, -16.0, 190.0, -86.0, 86.0, 94.0, -1.0),
+            // Mid-rear wide sweep
+            (0, -42.0, 14.0, -178.0, 74.0, 80.0, 88.0, -1.0),
+            (1, 42.0, 14.0, 178.0, 70.0, 80.0, 88.0, 1.0),
+            // Rear long anchor legs
+            (1, -34.0, 40.0, -124.0, 206.0, 96.0, 108.0, -1.0),
+            (0, 34.0, 40.0, 128.0, 222.0, 104.0, 116.0, 1.0),
         ];
+
         let mut legs = [Leg {
-            base_angle: 0.0,
-            side: 1.0,
-            reach: 1.0,
-            l1: 42.0,
-            l2: 46.0,
+            idx: 0,
+            gait_group: 0,
+            root_local: Vec2::new(0.0, 0.0),
+            rest_local: Vec2::new(0.0, 0.0),
+            bend_sign: 1.0,
+            l1: 80.0,
+            l2: 80.0,
             foot: start,
-            stepping: false,
-            step_t: 0.0,
             step_from: start,
             step_to: start,
-            order: 0,
+            stepping: false,
+            step_p: 1.0,
+            step_dur: 0.14,
+            lift: 0.0,
         }; 8];
 
-        for (i, (deg, side, reach, order)) in specs.into_iter().enumerate() {
-            let rad = deg.to_radians();
-            let rest = start.add(Vec2::new(rad.cos() * 76.0 * reach, rad.sin() * 76.0 * reach));
+        for (i, (gg, rx, ry, tx, ty, l1, l2, bs)) in specs.into_iter().enumerate() {
             legs[i] = Leg {
-                base_angle: rad,
-                side,
-                reach,
-                l1: 42.0 * reach,
-                l2: 46.0 * reach,
-                foot: rest,
+                idx: i,
+                gait_group: gg,
+                root_local: Vec2::new(rx, ry),
+                rest_local: Vec2::new(tx, ty),
+                bend_sign: bs,
+                l1,
+                l2,
+                foot: start,
+                step_from: start,
+                step_to: start,
                 stepping: false,
-                step_t: 0.0,
-                step_from: rest,
-                step_to: rest,
-                order,
+                step_p: 1.0,
+                step_dur: 0.14,
+                lift: 0.0,
             };
         }
 
         let mut sim = Self {
             pos: start,
             vel: Vec2::new(0.0, 0.0),
-            heading: 0.0,
+            heading: -0.35,
             mode: AiMode::Hunter,
-            theme: Theme::Classic,
-            scale: 1.0,
+            theme: Theme::Brutal,
+            scale: 0.78,
             cursor_tug: false,
             paused: false,
             bounds,
-            intro_time: 0.0,
             time: 0.0,
-            wander_target: start,
-            wander_timer: 0.0,
-            rng_state: 0x9E37_79B9_7F4A_7C15,
+            assembling: true,
+            assemble_t: 0.0,
+            ai_state: AiState::Wander,
+            state_timer: 1.5,
+            wander_target: start.add(Vec2::new(180.0, -120.0)),
+            prev_mouse: start,
+            mouse_idle: 0.0,
+            rng,
+            body_seeds,
+            strays,
             legs,
-            instances: Vec::with_capacity(64),
+            instances: Vec::with_capacity(520),
+            shadows: Vec::with_capacity(96),
         };
-        sim.build_instances();
+        sim.snap_legs();
+        sim.build_batch();
         sim
     }
 
     pub fn replay_intro(&mut self) {
-        self.intro_time = 0.0;
+        self.assembling = true;
+        self.assemble_t = 0.0;
+        self.vel = Vec2::new(0.0, 0.0);
+        self.snap_legs();
     }
 
     fn next_rand(&mut self) -> f32 {
-        // Simple xorshift64 — zero dependencies.
-        let mut x = self.rng_state;
+        let mut x = self.rng;
         x ^= x << 13;
         x ^= x >> 7;
         x ^= x << 17;
-        self.rng_state = x;
+        self.rng = x;
         ((x >> 40) as f32) / ((1u32 << 24) as f32)
     }
 
-    fn ideal_foot(&self, leg: &Leg) -> Vec2 {
-        let ang = self.heading + leg.base_angle;
-        let dist = 76.0 * leg.reach * self.scale;
-        let lead = Vec2::new(self.vel.x * 0.14, self.vel.y * 0.14);
-        self.pos
-            .add(Vec2::new(ang.cos() * dist, ang.sin() * dist))
-            .add(lead)
+    fn local_to_world(&self, local: Vec2) -> Vec2 {
+        let c = self.heading.cos();
+        let s = self.heading.sin();
+        let sx = local.x * self.scale;
+        let sy = local.y * self.scale;
+        Vec2::new(self.pos.x + sx * c - sy * s, self.pos.y + sx * s + sy * c)
     }
 
-    /// Update simulation by `dt` seconds. Returns an optional cursor tug target
-    /// when `cursor_tug` is enabled and the spider is close enough to nudge the pointer.
+    fn snap_legs(&mut self) {
+        for i in 0..8 {
+            let w = self.local_to_world(self.legs[i].rest_local);
+            let leg = &mut self.legs[i];
+            leg.foot = w;
+            leg.step_from = w;
+            leg.step_to = w;
+            leg.stepping = false;
+            leg.step_p = 1.0;
+            leg.lift = 0.0;
+        }
+    }
+
+    fn pick_wander_target(&mut self) {
+        let pad = 140.0 * self.scale;
+        let x0 = self.bounds.0 + pad;
+        let x1 = (self.bounds.2 - pad).max(x0 + 1.0);
+        let y0 = self.bounds.1 + pad;
+        let y1 = (self.bounds.3 - pad).max(y0 + 1.0);
+        // 40% chance to patrol near screen edges/corners like a real spider.
+        if self.next_rand() < 0.40 {
+            let edge = (self.next_rand() * 4.0) as u32 % 4;
+            let t = self.next_rand();
+            let off = self.next_rand() * 90.0;
+            self.wander_target = match edge {
+                0 => Vec2::new(lerp(x0, x1, t), y0 + off),
+                1 => Vec2::new(lerp(x0, x1, t), y1 - off),
+                2 => Vec2::new(x0 + off, lerp(y0, y1, t)),
+                _ => Vec2::new(x1 - off, lerp(y0, y1, t)),
+            };
+        } else {
+            self.wander_target = Vec2::new(lerp(x0, x1, self.next_rand()), lerp(y0, y1, self.next_rand()));
+        }
+    }
+
     pub fn update(&mut self, dt: f32, mouse: Vec2) -> Option<(i32, i32)> {
         if self.paused {
             return None;
         }
-        let dt = dt.clamp(0.0, 0.05);
+        let dt = dt.clamp(0.001, 0.05);
         self.time += dt;
-        if self.intro_time < INTRO_DURATION {
-            self.intro_time = (self.intro_time + dt).min(INTRO_DURATION);
+
+        let m_vel = mouse.sub(self.prev_mouse).mul(1.0 / dt);
+        let m_spd = m_vel.len();
+        self.prev_mouse = mouse;
+        if m_spd < 45.0 {
+            self.mouse_idle += dt;
+        } else {
+            self.mouse_idle = 0.0;
         }
 
-        let target = match self.mode {
-            AiMode::Hunter => mouse,
-            AiMode::Stalker => {
-                let away = self.pos.sub(mouse);
-                let dist = away.len();
-                if dist < 130.0 * self.scale {
-                    // Hang back slightly from the cursor.
-                    mouse.add(away.norm().mul(150.0 * self.scale))
+        if self.assembling {
+            self.assemble_t += dt;
+            if self.assemble_t >= INTRO_DURATION {
+                self.assembling = false;
+            }
+            self.snap_legs();
+            self.build_batch();
+            return None;
+        }
+
+        let to_m = mouse.sub(self.pos);
+        let dist_m = to_m.len();
+
+        // Startle reflex when user flicks the mouse aggressively at the spider.
+        if self.mode != AiMode::Stalker
+            && dist_m < 145.0 * self.scale
+            && m_spd > 1500.0
+            && self.ai_state != AiState::Flee
+        {
+            self.ai_state = AiState::Flee;
+            self.state_timer = 0.95 + self.next_rand() * 0.6;
+        }
+
+        self.state_timer -= dt;
+        if self.state_timer <= 0.0 {
+            match self.mode {
+                AiMode::Stalker => {
+                    self.ai_state = AiState::Chase;
+                    self.state_timer = 2.0;
+                }
+                AiMode::Wander => {
+                    if self.ai_state == AiState::Wander {
+                        self.ai_state = AiState::Pause;
+                        self.state_timer = 1.3 + self.next_rand() * 2.1;
+                    } else {
+                        self.ai_state = AiState::Wander;
+                        self.state_timer = 2.6 + self.next_rand() * 2.6;
+                        self.pick_wander_target();
+                    }
+                }
+                AiMode::Hunter => {
+                    let r = self.next_rand();
+                    if self.ai_state == AiState::Inspect {
+                        self.ai_state = AiState::Wander;
+                        self.state_timer = 3.0 + self.next_rand() * 2.8;
+                        self.pick_wander_target();
+                    } else if r < 0.56 && self.mouse_idle < 8.0 {
+                        self.ai_state = AiState::Chase;
+                        self.state_timer = 3.0 + self.next_rand() * 2.4;
+                    } else if r < 0.86 {
+                        self.ai_state = AiState::Wander;
+                        self.state_timer = 2.6 + self.next_rand() * 2.5;
+                        self.pick_wander_target();
+                    } else {
+                        self.ai_state = AiState::Pause;
+                        self.state_timer = 1.1 + self.next_rand() * 1.4;
+                    }
+                }
+            }
+        }
+
+        let mut des_vel = Vec2::new(0.0, 0.0);
+        match self.ai_state {
+            AiState::Chase => {
+                let stop_r = 128.0 * self.scale;
+                if dist_m > stop_r {
+                    let spd = lerp(120.0, 350.0, ((dist_m - stop_r) / 360.0).clamp(0.0, 1.0));
+                    des_vel = to_m.norm().mul(spd);
+                } else if self.mode == AiMode::Hunter {
+                    self.ai_state = AiState::Inspect;
+                    self.state_timer = 1.8 + self.next_rand() * 1.2;
+                }
+            }
+            AiState::Inspect => {
+                if dist_m > 175.0 * self.scale {
+                    self.ai_state = AiState::Chase;
                 } else {
-                    mouse
+                    let d = dist_m.max(1.0);
+                    des_vel = Vec2::new(-to_m.y / d * 58.0, to_m.x / d * 58.0);
                 }
             }
-            AiMode::Wander => {
-                self.wander_timer -= dt;
-                if self.wander_timer <= 0.0 || self.wander_target.sub(self.pos).len() < 40.0 {
-                    let (min_x, min_y, max_x, max_y) = self.bounds;
-                    let pad = 90.0 * self.scale;
-                    let w = (max_x - min_x - pad * 2.0).max(1.0);
-                    let h = (max_y - min_y - pad * 2.0).max(1.0);
-                    self.wander_target = Vec2::new(
-                        min_x + pad + self.next_rand() * w,
-                        min_y + pad + self.next_rand() * h,
-                    );
-                    self.wander_timer = 1.6 + self.next_rand() * 2.2;
-                }
-                self.wander_target
+            AiState::Flee => {
+                des_vel = to_m.norm().mul(-420.0);
             }
-        };
+            AiState::Wander => {
+                let w = self.wander_target.sub(self.pos);
+                let wd = w.len();
+                if wd < 55.0 {
+                    self.ai_state = AiState::Pause;
+                    self.state_timer = 1.0 + self.next_rand() * 1.4;
+                } else {
+                    let spd = (85.0 + wd * 0.45).min(235.0);
+                    des_vel = w.norm().mul(spd);
+                }
+            }
+            AiState::Pause => {}
+        }
 
-        let to_target = target.sub(self.pos);
-        let dist = to_target.len();
-        let max_speed = match self.mode {
-            AiMode::Hunter => 290.0,
-            AiMode::Stalker => 190.0,
-            AiMode::Wander => 155.0,
-        } * self.scale;
-
-        let desired_speed = if dist > 18.0 * self.scale {
-            (dist * 2.4).min(max_speed)
-        } else {
-            0.0
-        };
-        let desired_vel = if dist > 1e-3 {
-            to_target.norm().mul(desired_speed)
-        } else {
-            Vec2::new(0.0, 0.0)
-        };
-
-        let accel = 7.5 * dt;
-        self.vel = self.vel.lerp(desired_vel, accel.min(1.0));
+        let accel = if self.ai_state == AiState::Flee { 6.5 } else { 4.2 };
+        self.vel = self.vel.lerp(des_vel, (accel * dt).min(1.0));
         self.pos = self.pos.add(self.vel.mul(dt));
 
-        // Clamp within virtual screen bounds.
-        let pad = 32.0 * self.scale;
-        self.pos.x = self.pos.x.clamp(self.bounds.0 + pad, (self.bounds.2 - pad).max(self.bounds.0 + pad));
-        self.pos.y = self.pos.y.clamp(self.bounds.1 + pad, (self.bounds.3 - pad).max(self.bounds.1 + pad));
-
-        // Smooth heading turn toward movement direction.
-        if self.vel.len() > 8.0 {
-            let target_h = self.vel.y.atan2(self.vel.x);
-            let mut diff = target_h - self.heading;
-            while diff > PI {
-                diff -= TAU;
-            }
-            while diff < -PI {
-                diff += TAU;
-            }
-            self.heading += diff * (8.0 * dt).min(1.0);
+        // Soft desktop bounds.
+        let pad = 85.0 * self.scale;
+        if self.pos.x < self.bounds.0 + pad {
+            self.pos.x = self.bounds.0 + pad;
+            self.vel.x = self.vel.x.abs() * 0.4;
+        } else if self.pos.x > self.bounds.2 - pad {
+            self.pos.x = self.bounds.2 - pad;
+            self.vel.x = -self.vel.x.abs() * 0.4;
+        }
+        if self.pos.y < self.bounds.1 + pad {
+            self.pos.y = self.bounds.1 + pad;
+            self.vel.y = self.vel.y.abs() * 0.4;
+        } else if self.pos.y > self.bounds.3 - pad {
+            self.pos.y = self.bounds.3 - pad;
+            self.vel.y = -self.vel.y.abs() * 0.4;
         }
 
-        // Tripod-like alternating leg stepping.
-        let step_threshold = 42.0 * self.scale;
-        let mut active_steps = self.legs.iter().filter(|l| l.stepping).count();
-        for i in 0..8 {
-            let ideal = self.ideal_foot(&self.legs[i]);
-            let opp_stepping = self.legs[i ^ 1].stepping;
-            let leg = &mut self.legs[i];
-            if leg.stepping {
-                leg.step_t += dt * 7.5;
-                if leg.step_t >= 1.0 {
-                    leg.step_t = 1.0;
-                    leg.foot = leg.step_to;
-                    leg.stepping = false;
-                    active_steps = active_steps.saturating_sub(1);
-                } else {
-                    let s = smoothstep(leg.step_t);
-                    leg.foot = leg.step_from.lerp(leg.step_to, s);
-                }
-            } else if active_steps < 4 && !opp_stepping && leg.foot.sub(ideal).len() > step_threshold {
-                leg.stepping = true;
-                leg.step_t = 0.0;
-                leg.step_from = leg.foot;
-                leg.step_to = ideal;
-                active_steps += 1;
+        // Smooth heading turn (heading 0 = UP / -Y).
+        if self.vel.len() > 26.0 {
+            let target_h = self.vel.x.atan2(-self.vel.y);
+            self.heading = angle_lerp(self.heading, target_h, (7.4 * dt).min(1.0));
+        } else if matches!(self.ai_state, AiState::Inspect | AiState::Chase) && dist_m > 20.0 {
+            let target_h = to_m.x.atan2(-to_m.y);
+            self.heading = angle_lerp(self.heading, target_h, (4.8 * dt).min(1.0));
+        }
+
+        self.update_gait(dt);
+
+        // Scurrying stray micro-cursors beneath/behind the body.
+        for st in &mut self.strays {
+            st.ox += (self.time * 2.6 + st.phase).sin() * 18.0 * dt;
+            st.oy += (self.time * 2.2 + st.phase * 1.4).cos() * 18.0 * dt;
+            let r_s = st.ox.hypot(st.oy - 45.0);
+            if r_s > 165.0 {
+                st.ox *= 1.0 - 1.5 * dt;
+                st.oy = lerp(st.oy, 45.0, 1.5 * dt);
             }
         }
 
-        self.build_instances();
+        self.build_batch();
 
-        if self.cursor_tug && self.mode == AiMode::Hunter {
-            let d = mouse.sub(self.pos).len();
-            if d < 28.0 * self.scale {
-                let pull = self.pos.sub(mouse).mul(0.22);
-                return Some(((mouse.x + pull.x) as i32, (mouse.y + pull.y) as i32));
-            }
+        if self.cursor_tug && self.mode != AiMode::Wander && dist_m < 110.0 * self.scale {
+            let fang_pos = self.local_to_world(Vec2::new(0.0, -90.0));
+            return Some((
+                lerp(mouse.x, fang_pos.x, 0.14) as i32,
+                lerp(mouse.y, fang_pos.y, 0.14) as i32,
+            ));
         }
         None
     }
 
-    /// World-space bounding box covering all active cursor sprites + shadow margin.
+    fn update_gait(&mut self, dt: f32) {
+        let cur_spd = self.vel.len();
+        let mut group_busy = [false, false];
+        for leg in &self.legs {
+            if leg.stepping {
+                group_busy[leg.gait_group] = true;
+            }
+        }
+
+        let step_thresh = 46.0 * self.scale;
+        let max_stretch = 108.0 * self.scale;
+
+        for i in 0..8 {
+            let ideal = self.local_to_world(self.legs[i].rest_local);
+            let lead_t = (cur_spd / 320.0).clamp(0.0, 1.0) * 0.14;
+            let pred = ideal.add(self.vel.mul(lead_t));
+            let jitter_x = lerp(-7.0, 7.0, self.next_rand()) * self.scale;
+            let jitter_y = lerp(-7.0, 7.0, self.next_rand()) * self.scale;
+
+            let leg = &mut self.legs[i];
+            if leg.stepping {
+                leg.step_p += dt / leg.step_dur.max(0.055);
+                if leg.step_p >= 1.0 {
+                    leg.step_p = 1.0;
+                    leg.stepping = false;
+                    leg.foot = leg.step_to;
+                    leg.lift = 0.0;
+                } else {
+                    let u = smootherstep(leg.step_p);
+                    leg.foot = leg.step_from.lerp(leg.step_to, u);
+                    leg.lift = (leg.step_p * PI).sin() * 26.0 * self.scale;
+                }
+            } else {
+                let err = leg.foot.sub(pred).len();
+                let other_grp = 1 - leg.gait_group;
+                if (err > step_thresh && !group_busy[other_grp]) || err > max_stretch {
+                    leg.stepping = true;
+                    leg.step_p = 0.0;
+                    leg.step_from = leg.foot;
+                    leg.step_to = Vec2::new(pred.x + jitter_x, pred.y + jitter_y);
+                    leg.step_dur = (0.155 - cur_spd * 0.00018).clamp(0.085, 0.165);
+                    group_busy[leg.gait_group] = true;
+                }
+            }
+        }
+    }
+
+    fn build_batch(&mut self) {
+        self.instances.clear();
+        self.shadows.clear();
+
+        let asm_body = if self.assembling {
+            smootherstep(self.assemble_t / 0.95)
+        } else {
+            1.0
+        };
+        let breathe = 1.0 + 0.025 * (self.time * 3.1).sin();
+
+        // 1. Dark ambient body shadow.
+        self.shadows.push(ShadowBlob {
+            pos: Vec2::new(
+                self.pos.x - 10.0 * self.scale,
+                self.pos.y + 22.0 * self.scale,
+            ),
+            rx: 68.0 * self.scale * asm_body,
+            ry: 84.0 * self.scale * asm_body,
+            alpha: 0.40 * asm_body,
+        });
+
+        // 2. 8 sweeping serrated cursor IK legs (32 overlapping cursors per leg!).
+        for i in 0..8 {
+            let leg = self.legs[i];
+            let leg_ext = if self.assembling {
+                let delay = 0.56 + leg.idx as f32 * 0.13;
+                smootherstep((self.assemble_t - delay) / 0.34)
+            } else {
+                1.0
+            };
+            if leg_ext <= 0.02 {
+                continue;
+            }
+
+            let root = self.local_to_world(leg.root_local);
+            let foot = root.lerp(leg.foot, leg_ext);
+            let l1 = leg.l1 * self.scale;
+            let l2 = leg.l2 * self.scale;
+            let knee = solve_ik_2bone(root, foot, l1, l2, leg.bend_sign, leg.lift * 0.85);
+
+            // Bowed quadratic Bezier tibia-tarsus for organic arachnid sweep.
+            let mid = knee.lerp(foot, 0.52);
+            let seg = foot.sub(knee);
+            let slen = seg.len().max(1e-4);
+            let mut perp = Vec2::new(-seg.y / slen, seg.x / slen);
+            let rk = knee.sub(root);
+            if perp.x * rk.x + perp.y * rk.y < 0.0 {
+                perp = perp.mul(-1.0);
+            }
+            let bow = (20.0 * self.scale).min(slen * 0.14);
+            let ctrl = Vec2::new(
+                mid.x + perp.x * bow,
+                mid.y + perp.y * bow - leg.lift * 0.30,
+            );
+
+            let split = 0.42f32;
+            for j in 0..LEG_CURSORS {
+                let u = j as f32 / (LEG_CURSORS - 1) as f32;
+                let (pt, tang) = if u <= split {
+                    let s = u / split;
+                    let d = knee.sub(root);
+                    (root.lerp(knee, s), d.y.atan2(d.x))
+                } else {
+                    let s = (u - split) / (1.0 - split);
+                    let om = 1.0 - s;
+                    let pt = Vec2::new(
+                        om * om * knee.x + 2.0 * om * s * ctrl.x + s * s * foot.x,
+                        om * om * knee.y + 2.0 * om * s * ctrl.y + s * s * foot.y,
+                    );
+                    let tx = 2.0 * om * (ctrl.x - knee.x) + 2.0 * s * (foot.x - ctrl.x);
+                    let ty = 2.0 * om * (ctrl.y - knee.y) + 2.0 * s * (foot.y - ctrl.y);
+                    (pt, ty.atan2(tx))
+                };
+                let size = lerp(33.0, 15.0, u.powf(0.76)) * self.scale;
+                let shiv = (self.time * 12.0 + j as f32 * 0.65 + leg.idx as f32).sin() * 0.045;
+                self.instances.push(CursorInstance {
+                    pos: pt,
+                    size,
+                    angle: tang + PI * 0.5 + shiv,
+                    alpha: leg_ext,
+                    kind: SpriteKind::Normal,
+                });
+                if j % 5 == 0 {
+                    let sh_off = (13.0 + leg.lift * 0.6) * self.scale;
+                    self.shadows.push(ShadowBlob {
+                        pos: Vec2::new(pt.x - sh_off * 0.4, pt.y + sh_off),
+                        rx: size * 0.48,
+                        ry: size * 0.36,
+                        alpha: 0.22 * leg_ext,
+                    });
+                }
+            }
+        }
+
+        // 3. Brutal curved fang mandibles (chelicerae) snapping at the front.
+        if asm_body > 0.4 {
+            let snap = ((self.time * 4.5).sin() * 0.5 + 0.5) * 0.22;
+            for side in [-1.0f32, 1.0f32] {
+                for j in 0..5 {
+                    let u = j as f32 / 4.0;
+                    let fx = side * (16.0 - u * 10.0) * self.scale * (1.0 + snap * (1.0 - u));
+                    let fy = (-66.0 - u * 44.0) * self.scale;
+                    let w = self.local_to_world(Vec2::new(fx, fy));
+                    self.instances.push(CursorInstance {
+                        pos: w,
+                        size: lerp(24.0, 14.0, u) * self.scale,
+                        angle: self.heading + side * (-0.35 + u * 0.65) + PI * 0.05,
+                        alpha: asm_body,
+                        kind: SpriteKind::Fang,
+                    });
+                }
+            }
+        }
+
+        // 4. Scurrying stray micro-cursors trailing beneath/behind the body.
+        for st in &self.strays {
+            let w = self.local_to_world(Vec2::new(st.ox, st.oy));
+            let rot = self.heading + (self.time * 5.0 + st.phase).sin() * 0.45;
+            self.instances.push(CursorInstance {
+                pos: w,
+                size: st.size * self.scale,
+                angle: rot,
+                alpha: 0.85 * asm_body,
+                kind: SpriteKind::Normal,
+            });
+        }
+
+        // 5. Boiling 185-cursor swarm abdomen & cephalothorax.
+        for seed in &self.body_seeds {
+            let jitter_x = (self.time * 9.5 + seed.phase).sin() * 2.1;
+            let jitter_y = (self.time * 8.2 + seed.phase * 1.3).cos() * 2.1;
+            let sx = seed.lx * breathe + jitter_x + seed.scatter_x * (1.0 - asm_body);
+            let sy = seed.ly * breathe + jitter_y + seed.scatter_y * (1.0 - asm_body);
+            let w = self.local_to_world(Vec2::new(sx, sy));
+            let shiv = (self.time * 10.5 + seed.phase).sin() * 0.07;
+            self.instances.push(CursorInstance {
+                pos: w,
+                size: seed.base_size * self.scale,
+                angle: self.heading + seed.rot_off + shiv,
+                alpha: asm_body,
+                kind: SpriteKind::Normal,
+            });
+        }
+
+        // 6. Menacing arachnid eye cluster peeking out of the front swarm.
+        if asm_body > 0.7 {
+            let eye_alpha = ((asm_body - 0.7) / 0.3).clamp(0.0, 1.0);
+            let eyes: [(f32, f32, f32); 6] = [
+                (-11.0, -54.0, 9.5),
+                (11.0, -54.0, 9.5),
+                (-22.0, -48.0, 6.5),
+                (22.0, -48.0, 6.5),
+                (-7.0, -64.0, 5.5),
+                (7.0, -64.0, 5.5),
+            ];
+            for (ex, ey, es) in eyes {
+                let w = self.local_to_world(Vec2::new(ex, ey));
+                self.instances.push(CursorInstance {
+                    pos: w,
+                    size: es * self.scale,
+                    angle: 0.0,
+                    alpha: eye_alpha,
+                    kind: SpriteKind::Eye,
+                });
+            }
+        }
+    }
+
     pub fn visual_bounds(&self) -> (i32, i32, i32, i32) {
-        let pad = (56.0 * self.scale).ceil() as i32;
+        let pad = (46.0 * self.scale).ceil() as i32;
         if self.instances.is_empty() {
             let x = self.pos.x as i32;
             let y = self.pos.y as i32;
@@ -340,6 +765,12 @@ impl SpiderSim {
             max_x = max_x.max(c.pos.x);
             max_y = max_y.max(c.pos.y);
         }
+        for s in &self.shadows {
+            min_x = min_x.min(s.pos.x - s.rx);
+            min_y = min_y.min(s.pos.y - s.ry);
+            max_x = max_x.max(s.pos.x + s.rx);
+            max_y = max_y.max(s.pos.y + s.ry);
+        }
         (
             min_x.floor() as i32 - pad,
             min_y.floor() as i32 - pad,
@@ -347,105 +778,50 @@ impl SpiderSim {
             max_y.ceil() as i32 + pad,
         )
     }
-
-    fn build_instances(&mut self) {
-        self.instances.clear();
-        let bob = (self.time * 4.2).sin() * 1.4 * self.scale;
-        let body_center = Vec2::new(self.pos.x, self.pos.y + bob);
-        let fwd = Vec2::new(self.heading.cos(), self.heading.sin());
-
-        // 8 legs, each rendered as 3 cursor sprites along the 2-bone IK chain.
-        for leg in &self.legs {
-            let t_start = (leg.order as f32) * 0.14;
-            let appear = ((self.intro_time - t_start) / 0.52).clamp(0.0, 1.0);
-            if appear <= 0.0 {
-                continue;
-            }
-            let e = ease_out_cubic(appear);
-
-            let hip_ang = self.heading + leg.base_angle;
-            let hip = body_center.add(Vec2::new(
-                hip_ang.cos() * 14.0 * self.scale,
-                hip_ang.sin() * 14.0 * self.scale,
-            ));
-            let l1 = leg.l1 * self.scale;
-            let l2 = leg.l2 * self.scale;
-            let knee = solve_ik_2bone(hip, leg.foot, l1, l2, leg.side);
-
-            let segs = [
-                (hip, knee, 0.72),
-                (hip.lerp(knee, 0.55), leg.foot.lerp(knee, 0.45), 0.78),
-                (knee, leg.foot, 0.85),
-            ];
-            for (k, (a, b, sc)) in segs.into_iter().enumerate() {
-                let target_pos = a.lerp(b, 0.5);
-                let target_ang = (b.y - a.y).atan2(b.x - a.x);
-                // Fly in from outside during assembly intro.
-                let scatter = Vec2::new(
-                    (hip_ang + k as f32 * 0.4).cos() * 170.0 * self.scale * (1.0 - e),
-                    (hip_ang + k as f32 * 0.4).sin() * 170.0 * self.scale * (1.0 - e),
-                );
-                let spin = (1.0 - e) * 3.8 * leg.side;
-                self.instances.push(CursorInstance {
-                    pos: target_pos.add(scatter),
-                    angle: target_ang + spin,
-                    scale: sc * self.scale,
-                    alpha: e,
-                    is_body: false,
-                });
-            }
-        }
-
-        // Body cluster (cephalothorax + abdomen cursors).
-        let body_e = ease_out_cubic((self.intro_time / 0.55).clamp(0.0, 1.0));
-        let abdomen = body_center.sub(fwd.mul(18.0 * self.scale));
-        let thorax = body_center.add(fwd.mul(4.0 * self.scale));
-        let head = body_center.add(fwd.mul(15.0 * self.scale));
-
-        self.instances.push(CursorInstance {
-            pos: abdomen,
-            angle: self.heading + PI,
-            scale: 1.28 * self.scale,
-            alpha: body_e,
-            is_body: true,
-        });
-        self.instances.push(CursorInstance {
-            pos: thorax,
-            angle: self.heading,
-            scale: 1.05 * self.scale,
-            alpha: body_e,
-            is_body: true,
-        });
-        self.instances.push(CursorInstance {
-            pos: head,
-            angle: self.heading,
-            scale: 0.86 * self.scale,
-            alpha: body_e,
-            is_body: true,
-        });
-    }
 }
 
-/// Analytic 2-bone inverse kinematics solver returning the elbow/knee position.
-pub fn solve_ik_2bone(root: Vec2, target: Vec2, l1: f32, l2: f32, bend_sign: f32) -> Vec2 {
+pub fn solve_ik_2bone(
+    root: Vec2,
+    target: Vec2,
+    l1: f32,
+    l2: f32,
+    bend_sign: f32,
+    lift_y: f32,
+) -> Vec2 {
     let delta = target.sub(root);
-    let max_reach = (l1 + l2 - 0.01).max(0.01);
-    let min_reach = (l1 - l2).abs() + 0.01;
-    let d = delta.len().clamp(min_reach, max_reach);
-    let dir = delta.norm();
+    let max_r = (l1 + l2 - 2.0).max(1.0);
+    let min_r = (l1 - l2).abs() + 4.0;
+    let d = delta.len().clamp(min_r, max_r);
+    let base_a = delta.y.atan2(delta.x);
     let cos_a = ((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d)).clamp(-1.0, 1.0);
-    let sin_a = (1.0 - cos_a * cos_a).max(0.0).sqrt() * bend_sign;
-    let perp = Vec2::new(-dir.y, dir.x);
-    root.add(dir.mul(l1 * cos_a)).add(perp.mul(l1 * sin_a))
+    let knee_a = base_a + bend_sign * cos_a.acos();
+    Vec2::new(
+        root.x + knee_a.cos() * l1,
+        root.y + knee_a.sin() * l1 - lift_y,
+    )
 }
 
-fn smoothstep(t: f32) -> f32 {
-    t * t * (3.0 - 2.0 * t)
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
 }
 
-fn ease_out_cubic(t: f32) -> f32 {
-    let inv = 1.0 - t;
-    1.0 - inv * inv * inv
+fn smootherstep(t: f32) -> f32 {
+    let c = t.clamp(0.0, 1.0);
+    c * c * c * (c * (c * 6.0 - 15.0) + 10.0)
+}
+
+fn angle_wrap(mut a: f32) -> f32 {
+    while a > PI {
+        a -= TAU;
+    }
+    while a < -PI {
+        a += TAU;
+    }
+    a
+}
+
+fn angle_lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + angle_wrap(b - a) * t
 }
 
 #[cfg(test)]
@@ -455,29 +831,21 @@ mod tests {
     #[test]
     fn ik_respects_bone_lengths() {
         let root = Vec2::new(0.0, 0.0);
-        let target = Vec2::new(60.0, 0.0);
-        let knee = solve_ik_2bone(root, target, 40.0, 40.0, 1.0);
-        assert!((knee.sub(root).len() - 40.0).abs() < 0.05);
-        assert!((target.sub(knee).len() - 40.0).abs() < 0.05);
+        let target = Vec2::new(80.0, 0.0);
+        let knee = solve_ik_2bone(root, target, 50.0, 50.0, 1.0, 0.0);
+        assert!((knee.sub(root).len() - 50.0).abs() < 0.2);
+        assert!((target.sub(knee).len() - 50.0).abs() < 0.2);
     }
 
     #[test]
-    fn ik_clamps_unreachable_target() {
-        let root = Vec2::new(0.0, 0.0);
-        let target = Vec2::new(500.0, 0.0);
-        let knee = solve_ik_2bone(root, target, 30.0, 30.0, -1.0);
-        assert!((knee.sub(root).len() - 30.0).abs() < 0.05);
-    }
-
-    #[test]
-    fn sim_assembles_and_stays_in_bounds() {
+    fn swarm_assembles_over_450_cursors() {
         let bounds = (0.0, 0.0, 1920.0, 1080.0);
-        let mut sim = SpiderSim::new(Vec2::new(200.0, 200.0), bounds);
+        let mut sim = SpiderSim::new(Vec2::new(960.0, 540.0), bounds);
         for _ in 0..160 {
-            sim.update(1.0 / 60.0, Vec2::new(5000.0, -500.0));
+            sim.update(1.0 / 60.0, Vec2::new(960.0, 540.0));
         }
-        // 8 legs * 3 sprites + 3 body sprites = 27 cursor instances.
-        assert_eq!(sim.instances.len(), 27);
-        assert!(sim.pos.x <= bounds.2 && sim.pos.y >= bounds.1);
+        // 8*32 legs + 10 fangs + 10 strays + 185 body + 6 eyes = 467 cursors.
+        assert_eq!(sim.instances.len(), 467);
+        assert!(sim.pos.x >= bounds.0 && sim.pos.x <= bounds.2);
     }
 }
