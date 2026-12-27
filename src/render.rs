@@ -34,29 +34,29 @@ impl SpriteAtlas {
             return;
         }
         let (fill, border, fang_fill, fang_border) = match theme {
-            Theme::Brutal => (
-                (244, 244, 248), // stark bone white
-                (8, 8, 12),      // heavy obsidian ink outline
-                (215, 22, 34),   // blood-crimson fangs
-                (18, 4, 6),
+            Theme::CrimsonGlitch => (
+                (244, 244, 248), // bone white
+                (8, 8, 12),      // heavy obsidian ink
+                (220, 20, 34),   // blood-crimson fangs & thorns
+                (16, 2, 4),
             ),
-            Theme::Classic => (
+            Theme::Win7White => (
                 (252, 252, 255),
                 (10, 12, 16),
                 (252, 252, 255),
                 (10, 12, 16),
             ),
-            Theme::Aero => (
-                (205, 238, 255),
-                (10, 44, 78),
-                (120, 220, 255),
-                (8, 30, 56),
+            Theme::DarkInverted => (
+                (14, 15, 20),    // jet black cursor
+                (240, 244, 252), // crisp white razor outline
+                (28, 30, 38),
+                (255, 255, 255),
             ),
-            Theme::Neon => (
-                (20, 242, 255),
-                (8, 14, 24),
-                (255, 38, 152),
-                (18, 6, 20),
+            Theme::MatrixGreen => (
+                (22, 255, 110),  // phosphor matrix green
+                (4, 22, 10),
+                (120, 255, 160),
+                (2, 18, 8),
             ),
         };
         bake_cursor_sprite(&mut self.normal, fill, border);
@@ -102,11 +102,12 @@ impl FrameBuffer {
         self.atlas.ensure_theme(theme);
         self.pixels.fill(0);
 
-        // Pass 1: soft dark drop shadows (+ eerie crimson underglow on Brutal theme).
+        // Pass 1: soft dark drop shadows (+ eerie underglow on Crimson Glitch / Matrix Green).
         let glow_rgb: Option<(u8, u8, u8)> = match theme {
-            Theme::Brutal => Some((145, 8, 16)),
-            Theme::Neon => Some((0, 140, 175)),
-            _ => None,
+            Theme::CrimsonGlitch => Some((155, 6, 14)),
+            Theme::MatrixGreen => Some((0, 120, 42)),
+            Theme::DarkInverted => Some((40, 44, 60)),
+            Theme::Win7White => None,
         };
         for (idx, s) in shadows.iter().enumerate() {
             let tint = if idx == 0 { glow_rgb } else { None };
@@ -122,10 +123,10 @@ impl FrameBuffer {
 
         // Pass 2: 450+ crisp rotated Windows arrow cursors + glowing eyes.
         let eye_rgb = match theme {
-            Theme::Brutal => (255, 28, 38),
-            Theme::Classic => (220, 36, 36),
-            Theme::Aero => (64, 232, 255),
-            Theme::Neon => (255, 48, 178),
+            Theme::CrimsonGlitch => (255, 24, 34),
+            Theme::Win7White => (220, 36, 36),
+            Theme::DarkInverted => (210, 235, 255),
+            Theme::MatrixGreen => (60, 255, 130),
         };
 
         for c in instances {

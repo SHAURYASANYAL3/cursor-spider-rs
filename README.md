@@ -10,14 +10,24 @@ A tiny, native Rust Windows desktop overlay featuring a procedural 8-leg spider 
 - **Reproducible CI builds** via GitHub Actions (`.github/workflows/build.yml`)
 
 ## Controls
-Right-click the **cursor-spider-rs** tray icon, or use hotkeys:
-- `Ctrl + Shift + Q` — Quit
-- `Ctrl + Shift + R` — Replay swarm assembly intro
+Right-click the **cursor-spider-rs** tray icon, or use global hotkeys:
+
+| Hotkey | Action |
+|---|---|
+| `Ctrl + Shift + Q` | Quit immediately |
+| `Ctrl + Shift + R` | Replay the cursor-swarm assembly right near your mouse |
+| `Ctrl + Shift + P` | Pause / Resume spider |
+| `Ctrl + Shift + T` | Cycle theme (`Crimson Glitch` / `Win7 White` / `Dark Inverted` / `Matrix Green`) |
+| `Ctrl + Shift + A` | Cycle AI (`Pet-Hunter` / `Stalker` / `Ambush` / `Autonomous`) |
+| `Ctrl + Shift + H` | Toggle OS Cursor Hijack (OFF by default; releases on sharp mouse tug) |
+| `Ctrl + Shift + M` | Mute / Unmute subtle Windows click footsteps |
+| `Ctrl + Shift + ↑ / ↓` | Resize spider live |
 
 ## Modes
-- **Hunter** — Chases the mouse cursor around the desktop
-- **Stalker** — Creeps cautiously behind the cursor from a distance
-- **Wander** — Autonomous roaming inside the virtual screen
+- **Pet-Hunter** — Natural mix: stalks cursor, orbits/inspects, startles on fast flicks, patrols edges
+- **Stalker** — Relentlessly hunts your cursor
+- **Ambush** — Freezes watching your cursor, then explodes in a fast lunge when it gets close
+- **Autonomous** — Roams & patrols screen edges independently
 
 ## Build (GitHub Actions)
 Push this folder to a GitHub repo. The workflow runs `cargo test`, builds `CursorSpiderRS.exe`, and uploads it under **Actions → Artifacts** (and attaches it to Releases when you push a `v*` tag).

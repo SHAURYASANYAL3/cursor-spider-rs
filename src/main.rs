@@ -22,7 +22,9 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_SHIFT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_CONTROL, VK_DOWN, VK_SHIFT, VK_UP,
+};
 use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
@@ -41,21 +43,38 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const WM_TRAY: u32 = WM_APP + 1;
 const ID_MODE_HUNTER: usize = 1001;
 const ID_MODE_STALKER: usize = 1002;
-const ID_MODE_WANDER: usize = 1003;
-const ID_THEME_BRUTAL: usize = 1010;
-const ID_THEME_CLASSIC: usize = 1011;
-const ID_THEME_AERO: usize = 1012;
-const ID_THEME_NEON: usize = 1013;
+const ID_MODE_AMBUSH: usize = 1003;
+const ID_MODE_AUTO: usize = 1004;
+const ID_THEME_CRIMSON: usize = 1010;
+const ID_THEME_WIN7: usize = 1011;
+const ID_THEME_DARK: usize = 1012;
+const ID_THEME_MATRIX: usize = 1013;
 const ID_SIZE_SMALL: usize = 1021;
 const ID_SIZE_MEDIUM: usize = 1022;
 const ID_SIZE_LARGE: usize = 1023;
 const ID_TOGGLE_TUG: usize = 1031;
 const ID_TOGGLE_PAUSE: usize = 1032;
+const ID_TOGGLE_MUTE: usize = 1034;
 const ID_REPLAY: usize = 1033;
 const ID_QUIT: usize = 1099;
 
+const VK_A: i32 = 0x41;
+const VK_H: i32 = 0x48;
+const VK_M: i32 = 0x4D;
+const VK_P: i32 = 0x50;
 const VK_Q: i32 = 0x51;
 const VK_R: i32 = 0x52;
+const VK_T: i32 = 0x54;
+
+const SND_ASYNC: u32 = 0x0001;
+const SND_NODEFAULT: u32 = 0x0002;
+const SND_NOSTOP: u32 = 0x0010;
+const SND_FILENAME: u32 = 0x0002_0000;
+
+#[link(name = "winmm")]
+extern "system" {
+    fn PlaySoundW(psz_sound: *const u16, hmod: *mut c_void, fdw_sound: u32) -> i32;
+}
 
 thread_local! {
     static TRAY_CMD: Cell<u32> = const { Cell::new(0) };
@@ -64,6 +83,7 @@ thread_local! {
     static UI_SIZE: Cell<u8> = const { Cell::new(1) };
     static UI_TUG: Cell<bool> = const { Cell::new(false) };
     static UI_PAUSED: Cell<bool> = const { Cell::new(false) };
+    static UI_MUTED: Cell<bool> = const { Cell::new(false) };
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -125,16 +145,18 @@ unsafe fn show_tray_menu(hwnd: HWND) {
     let size = UI_SIZE.with(|c| c.get());
     let tug = UI_TUG.with(|c| c.get());
     let paused = UI_PAUSED.with(|c| c.get());
+    let muted = UI_MUTED.with(|c| c.get());
 
-    AppendMenuW(menu, check(mode == 0), ID_MODE_HUNTER, wide("Mode: Hunter").as_ptr());
-    AppendMenuW(menu, check(mode == 1), ID_MODE_STALKER, wide("Mode: Stalker").as_ptr());
-    AppendMenuW(menu, check(mode == 2), ID_MODE_WANDER, wide("Mode: Wander").as_ptr());
+    AppendMenuW(menu, check(mode == 0), ID_MODE_HUNTER, wide("AI: Pet-Hunter").as_ptr());
+    AppendMenuW(menu, check(mode == 1), ID_MODE_STALKER, wide("AI: Stalker").as_ptr());
+    AppendMenuW(menu, check(mode == 2), ID_MODE_AMBUSH, wide("AI: Ambush").as_ptr());
+    AppendMenuW(menu, check(mode == 3), ID_MODE_AUTO, wide("AI: Autonomous").as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
 
-    AppendMenuW(menu, check(theme == 0), ID_THEME_BRUTAL, wide("Theme: Brutal (Blood/Bone)").as_ptr());
-    AppendMenuW(menu, check(theme == 1), ID_THEME_CLASSIC, wide("Theme: Classic Win7").as_ptr());
-    AppendMenuW(menu, check(theme == 2), ID_THEME_AERO, wide("Theme: Aero").as_ptr());
-    AppendMenuW(menu, check(theme == 3), ID_THEME_NEON, wide("Theme: Neon").as_ptr());
+    AppendMenuW(menu, check(theme == 0), ID_THEME_CRIMSON, wide("Theme: Crimson Glitch").as_ptr());
+    AppendMenuW(menu, check(theme == 1), ID_THEME_WIN7, wide("Theme: Win7 White").as_ptr());
+    AppendMenuW(menu, check(theme == 2), ID_THEME_DARK, wide("Theme: Dark Inverted").as_ptr());
+    AppendMenuW(menu, check(theme == 3), ID_THEME_MATRIX, wide("Theme: Matrix Green").as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
 
     AppendMenuW(menu, check(size == 0), ID_SIZE_SMALL, wide("Size: Small").as_ptr());
@@ -142,11 +164,12 @@ unsafe fn show_tray_menu(hwnd: HWND) {
     AppendMenuW(menu, check(size == 2), ID_SIZE_LARGE, wide("Size: Large").as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
 
-    AppendMenuW(menu, check(tug), ID_TOGGLE_TUG, wide("Cursor Tug (Hunter)").as_ptr());
-    AppendMenuW(menu, check(paused), ID_TOGGLE_PAUSE, wide("Pause").as_ptr());
-    AppendMenuW(menu, MF_STRING, ID_REPLAY, wide("Replay Assembly").as_ptr());
+    AppendMenuW(menu, check(tug), ID_TOGGLE_TUG, wide("Cursor Hijack (Ctrl+Shift+H)").as_ptr());
+    AppendMenuW(menu, check(muted), ID_TOGGLE_MUTE, wide("Mute Footsteps (Ctrl+Shift+M)").as_ptr());
+    AppendMenuW(menu, check(paused), ID_TOGGLE_PAUSE, wide("Pause (Ctrl+Shift+P)").as_ptr());
+    AppendMenuW(menu, MF_STRING, ID_REPLAY, wide("Replay Assembly (Ctrl+Shift+R)").as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
-    AppendMenuW(menu, MF_STRING, ID_QUIT, wide("Quit").as_ptr());
+    AppendMenuW(menu, MF_STRING, ID_QUIT, wide("Quit (Ctrl+Shift+Q)").as_ptr());
 
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
@@ -345,10 +368,14 @@ fn main() {
         let mut sim = SpiderSim::new(start, bounds);
         let mut fb = FrameBuffer::new(320, 320);
 
+        let step_wav = wide(r"C:\Windows\Media\Windows Navigation Start.wav");
+        let mut muted = false;
+        let mut last_step = Instant::now();
         let mut msg: MSG = std::mem::zeroed();
         let mut last = Instant::now();
         let frame_budget = Duration::from_micros(16_667);
-        let mut prev_r = false;
+        let mut prev_keys = [false; 7]; // R, P, T, A, H, M, Up/Down
+        let mut prev_down = false;
         let mut running = true;
 
         while running {
@@ -357,49 +384,101 @@ fn main() {
                 DispatchMessageW(&msg);
             }
 
-            // Hotkeys: Ctrl+Shift+Q (quit), Ctrl+Shift+R (replay intro).
+            // Global hotkeys (edge-triggered) with Ctrl + Shift.
             if key_down(VK_CONTROL as i32) && key_down(VK_SHIFT as i32) {
                 if key_down(VK_Q) {
                     running = false;
                 }
-                let r_down = key_down(VK_R);
-                if r_down && !prev_r {
-                    sim.replay_intro();
+                let r = key_down(VK_R);
+                if r && !prev_keys[0] {
+                    sim.replay_intro(Some(cursor_pos()));
                 }
-                prev_r = r_down;
+                prev_keys[0] = r;
+
+                let p = key_down(VK_P);
+                if p && !prev_keys[1] {
+                    sim.paused = !sim.paused;
+                    UI_PAUSED.with(|c| c.set(sim.paused));
+                }
+                prev_keys[1] = p;
+
+                let t = key_down(VK_T);
+                if t && !prev_keys[2] {
+                    sim.theme = sim.theme.next();
+                    UI_THEME.with(|c| c.set(sim.theme.idx()));
+                }
+                prev_keys[2] = t;
+
+                let a = key_down(VK_A);
+                if a && !prev_keys[3] {
+                    sim.mode = sim.mode.next();
+                    UI_MODE.with(|c| c.set(sim.mode.idx()));
+                }
+                prev_keys[3] = a;
+
+                let h = key_down(VK_H);
+                if h && !prev_keys[4] {
+                    sim.cursor_tug = !sim.cursor_tug;
+                    UI_TUG.with(|c| c.set(sim.cursor_tug));
+                }
+                prev_keys[4] = h;
+
+                let m = key_down(VK_M);
+                if m && !prev_keys[5] {
+                    muted = !muted;
+                    UI_MUTED.with(|c| c.set(muted));
+                }
+                prev_keys[5] = m;
+
+                let up = key_down(VK_UP as i32);
+                if up && !prev_keys[6] {
+                    sim.scale = (sim.scale + 0.08).min(1.45);
+                }
+                prev_keys[6] = up;
+
+                let dn = key_down(VK_DOWN as i32);
+                if dn && !prev_down {
+                    sim.scale = (sim.scale - 0.08).max(0.40);
+                }
+                prev_down = dn;
             } else {
-                prev_r = false;
+                prev_keys = [false; 7];
+                prev_down = false;
             }
 
             // Drain tray menu selection.
             let cmd = TRAY_CMD.with(|c| c.replace(0));
             match cmd as usize {
                 ID_MODE_HUNTER => {
-                    sim.mode = AiMode::Hunter;
+                    sim.mode = AiMode::PetHunter;
                     UI_MODE.with(|c| c.set(0));
                 }
                 ID_MODE_STALKER => {
                     sim.mode = AiMode::Stalker;
                     UI_MODE.with(|c| c.set(1));
                 }
-                ID_MODE_WANDER => {
-                    sim.mode = AiMode::Wander;
+                ID_MODE_AMBUSH => {
+                    sim.mode = AiMode::Ambush;
                     UI_MODE.with(|c| c.set(2));
                 }
-                ID_THEME_BRUTAL => {
-                    sim.theme = Theme::Brutal;
+                ID_MODE_AUTO => {
+                    sim.mode = AiMode::Autonomous;
+                    UI_MODE.with(|c| c.set(3));
+                }
+                ID_THEME_CRIMSON => {
+                    sim.theme = Theme::CrimsonGlitch;
                     UI_THEME.with(|c| c.set(0));
                 }
-                ID_THEME_CLASSIC => {
-                    sim.theme = Theme::Classic;
+                ID_THEME_WIN7 => {
+                    sim.theme = Theme::Win7White;
                     UI_THEME.with(|c| c.set(1));
                 }
-                ID_THEME_AERO => {
-                    sim.theme = Theme::Aero;
+                ID_THEME_DARK => {
+                    sim.theme = Theme::DarkInverted;
                     UI_THEME.with(|c| c.set(2));
                 }
-                ID_THEME_NEON => {
-                    sim.theme = Theme::Neon;
+                ID_THEME_MATRIX => {
+                    sim.theme = Theme::MatrixGreen;
                     UI_THEME.with(|c| c.set(3));
                 }
                 ID_SIZE_SMALL => {
@@ -418,11 +497,15 @@ fn main() {
                     sim.cursor_tug = !sim.cursor_tug;
                     UI_TUG.with(|c| c.set(sim.cursor_tug));
                 }
+                ID_TOGGLE_MUTE => {
+                    muted = !muted;
+                    UI_MUTED.with(|c| c.set(muted));
+                }
                 ID_TOGGLE_PAUSE => {
                     sim.paused = !sim.paused;
                     UI_PAUSED.with(|c| c.set(sim.paused));
                 }
-                ID_REPLAY => sim.replay_intro(),
+                ID_REPLAY => sim.replay_intro(Some(cursor_pos())),
                 ID_QUIT => running = false,
                 _ => {}
             }
@@ -434,6 +517,15 @@ fn main() {
             sim.bounds = virtual_screen();
             if let Some((tx, ty)) = sim.update(dt, cursor_pos()) {
                 SetCursorPos(tx, ty);
+            }
+
+            if sim.step_triggered && !muted && last_step.elapsed() >= Duration::from_millis(85) {
+                last_step = Instant::now();
+                PlaySoundW(
+                    step_wav.as_ptr(),
+                    null_mut(),
+                    SND_ASYNC | SND_FILENAME | SND_NODEFAULT | SND_NOSTOP,
+                );
             }
 
             let (min_x, min_y, max_x, max_y) = sim.visual_bounds();

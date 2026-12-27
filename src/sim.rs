@@ -2,17 +2,58 @@ use std::f32::consts::{PI, TAU};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AiMode {
-    Hunter,
+    PetHunter,
     Stalker,
-    Wander,
+    Ambush,
+    Autonomous,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Theme {
-    Brutal,
-    Classic,
-    Aero,
-    Neon,
+    CrimsonGlitch,
+    Win7White,
+    DarkInverted,
+    MatrixGreen,
+}
+
+impl AiMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::PetHunter => Self::Stalker,
+            Self::Stalker => Self::Ambush,
+            Self::Ambush => Self::Autonomous,
+            Self::Autonomous => Self::PetHunter,
+        }
+    }
+
+    pub fn idx(self) -> u8 {
+        match self {
+            Self::PetHunter => 0,
+            Self::Stalker => 1,
+            Self::Ambush => 2,
+            Self::Autonomous => 3,
+        }
+    }
+}
+
+impl Theme {
+    pub fn next(self) -> Self {
+        match self {
+            Self::CrimsonGlitch => Self::Win7White,
+            Self::Win7White => Self::DarkInverted,
+            Self::DarkInverted => Self::MatrixGreen,
+            Self::MatrixGreen => Self::CrimsonGlitch,
+        }
+    }
+
+    pub fn idx(self) -> u8 {
+        match self {
+            Self::CrimsonGlitch => 0,
+            Self::Win7White => 1,
+            Self::DarkInverted => 2,
+            Self::MatrixGreen => 3,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -139,6 +180,7 @@ pub struct SpiderSim {
     pub scale: f32,
     pub cursor_tug: bool,
     pub paused: bool,
+    pub step_triggered: bool,
     pub bounds: (f32, f32, f32, f32),
 
     time: f32,
@@ -149,6 +191,10 @@ pub struct SpiderSim {
     wander_target: Vec2,
     prev_mouse: Vec2,
     mouse_idle: f32,
+    grabbing: bool,
+    grab_timer: f32,
+    grab_cooldown: f32,
+    grab_target: Vec2,
     rng: u64,
 
     body_seeds: Vec<BodySeed>,
@@ -280,11 +326,12 @@ impl SpiderSim {
             pos: start,
             vel: Vec2::new(0.0, 0.0),
             heading: -0.35,
-            mode: AiMode::Hunter,
-            theme: Theme::Brutal,
+            mode: AiMode::PetHunter,
+            theme: Theme::CrimsonGlitch,
             scale: 0.78,
             cursor_tug: false,
             paused: false,
+            step_triggered: false,
             bounds,
             time: 0.0,
             assembling: true,
@@ -294,6 +341,10 @@ impl SpiderSim {
             wander_target: start.add(Vec2::new(180.0, -120.0)),
             prev_mouse: start,
             mouse_idle: 0.0,
+            grabbing: false,
+            grab_timer: 0.0,
+            grab_cooldown: 2.0,
+            grab_target: start,
             rng,
             body_seeds,
             strays,
@@ -306,7 +357,15 @@ impl SpiderSim {
         sim
     }
 
-    pub fn replay_intro(&mut self) {
+    pub fn replay_intro(&mut self, near: Option<Vec2>) {
+        if let Some(p) = near {
+            let pad = 140.0 * self.scale;
+            self.pos = Vec2::new(
+                p.x.clamp(self.bounds.0 + pad, (self.bounds.2 - pad).max(self.bounds.0 + pad)),
+                p.y.clamp(self.bounds.1 + pad, (self.bounds.3 - pad).max(self.bounds.1 + pad)),
+            );
+        }
+        self.grabbing = false;
         self.assembling = true;
         self.assemble_t = 0.0;
         self.vel = Vec2::new(0.0, 0.0);
@@ -366,11 +425,13 @@ impl SpiderSim {
     }
 
     pub fn update(&mut self, dt: f32, mouse: Vec2) -> Option<(i32, i32)> {
+        self.step_triggered = false;
         if self.paused {
             return None;
         }
         let dt = dt.clamp(0.001, 0.05);
         self.time += dt;
+        self.grab_cooldown = (self.grab_cooldown - dt).max(0.0);
 
         let m_vel = mouse.sub(self.prev_mouse).mul(1.0 / dt);
         let m_spd = m_vel.len();
@@ -393,120 +454,177 @@ impl SpiderSim {
 
         let to_m = mouse.sub(self.pos);
         let dist_m = to_m.len();
+        let mut forced_cursor: Option<(i32, i32)> = None;
 
-        // Startle reflex when user flicks the mouse aggressively at the spider.
-        if self.mode != AiMode::Stalker
-            && dist_m < 145.0 * self.scale
-            && m_spd > 1500.0
-            && self.ai_state != AiState::Flee
-        {
-            self.ai_state = AiState::Flee;
-            self.state_timer = 0.95 + self.next_rand() * 0.6;
+        // Opt-in cursor hijack (auto-releases after 1.6s or on sharp mouse tug).
+        if self.grabbing {
+            self.grab_timer -= dt;
+            if !self.cursor_tug || self.grab_timer <= 0.0 || m_spd > 1450.0 {
+                self.grabbing = false;
+                self.grab_cooldown = 5.0;
+                self.ai_state = AiState::Flee;
+                self.state_timer = 1.1;
+            } else {
+                let d_g = self.grab_target.sub(self.pos);
+                let des = d_g.norm().mul(260.0);
+                self.vel = self.vel.lerp(des, (5.0 * dt).min(1.0));
+                self.pos = self.pos.add(self.vel.mul(dt));
+                let target_h = self.vel.x.atan2(-self.vel.y);
+                self.heading = angle_lerp(self.heading, target_h, (7.5 * dt).min(1.0));
+                let fang = self.local_to_world(Vec2::new(0.0, -98.0));
+                forced_cursor = Some((fang.x as i32, fang.y as i32));
+            }
         }
 
-        self.state_timer -= dt;
-        if self.state_timer <= 0.0 {
-            match self.mode {
-                AiMode::Stalker => {
-                    self.ai_state = AiState::Chase;
-                    self.state_timer = 2.0;
-                }
-                AiMode::Wander => {
-                    if self.ai_state == AiState::Wander {
-                        self.ai_state = AiState::Pause;
-                        self.state_timer = 1.3 + self.next_rand() * 2.1;
-                    } else {
-                        self.ai_state = AiState::Wander;
-                        self.state_timer = 2.6 + self.next_rand() * 2.6;
-                        self.pick_wander_target();
-                    }
-                }
-                AiMode::Hunter => {
-                    let r = self.next_rand();
-                    if self.ai_state == AiState::Inspect {
-                        self.ai_state = AiState::Wander;
-                        self.state_timer = 3.0 + self.next_rand() * 2.8;
-                        self.pick_wander_target();
-                    } else if r < 0.56 && self.mouse_idle < 8.0 {
+        if !self.grabbing {
+            // Startle reflex when user flicks the mouse aggressively at the spider.
+            if !matches!(self.mode, AiMode::Stalker | AiMode::Ambush)
+                && dist_m < 145.0 * self.scale
+                && m_spd > 1500.0
+                && self.ai_state != AiState::Flee
+            {
+                self.ai_state = AiState::Flee;
+                self.state_timer = 0.95 + self.next_rand() * 0.6;
+            }
+
+            // Ambush mode explodes from stillness when mouse gets within strike range!
+            if self.mode == AiMode::Ambush && self.ai_state == AiState::Pause && dist_m < 360.0 * self.scale {
+                self.ai_state = AiState::Chase;
+                self.state_timer = 2.0;
+            }
+
+            self.state_timer -= dt;
+            if self.state_timer <= 0.0 {
+                match self.mode {
+                    AiMode::Stalker => {
                         self.ai_state = AiState::Chase;
-                        self.state_timer = 3.0 + self.next_rand() * 2.4;
-                    } else if r < 0.86 {
-                        self.ai_state = AiState::Wander;
-                        self.state_timer = 2.6 + self.next_rand() * 2.5;
-                        self.pick_wander_target();
-                    } else {
-                        self.ai_state = AiState::Pause;
-                        self.state_timer = 1.1 + self.next_rand() * 1.4;
+                        self.state_timer = 2.0;
+                    }
+                    AiMode::Ambush => {
+                        if self.ai_state == AiState::Pause {
+                            self.ai_state = AiState::Wander;
+                            self.pick_wander_target();
+                            self.state_timer = 3.2;
+                        } else {
+                            self.ai_state = AiState::Pause;
+                            self.state_timer = 4.5;
+                        }
+                    }
+                    AiMode::Autonomous => {
+                        if self.ai_state == AiState::Wander {
+                            self.ai_state = AiState::Pause;
+                            self.state_timer = 1.3 + self.next_rand() * 2.1;
+                        } else {
+                            self.ai_state = AiState::Wander;
+                            self.state_timer = 2.6 + self.next_rand() * 2.6;
+                            self.pick_wander_target();
+                        }
+                    }
+                    AiMode::PetHunter => {
+                        let r = self.next_rand();
+                        if self.ai_state == AiState::Inspect {
+                            self.ai_state = AiState::Wander;
+                            self.state_timer = 3.0 + self.next_rand() * 2.8;
+                            self.pick_wander_target();
+                        } else if r < 0.56 && self.mouse_idle < 8.0 {
+                            self.ai_state = AiState::Chase;
+                            self.state_timer = 3.0 + self.next_rand() * 2.4;
+                        } else if r < 0.86 {
+                            self.ai_state = AiState::Wander;
+                            self.state_timer = 2.6 + self.next_rand() * 2.5;
+                            self.pick_wander_target();
+                        } else {
+                            self.ai_state = AiState::Pause;
+                            self.state_timer = 1.1 + self.next_rand() * 1.4;
+                        }
                     }
                 }
             }
-        }
 
-        let mut des_vel = Vec2::new(0.0, 0.0);
-        match self.ai_state {
-            AiState::Chase => {
-                let stop_r = 128.0 * self.scale;
-                if dist_m > stop_r {
-                    let spd = lerp(120.0, 350.0, ((dist_m - stop_r) / 360.0).clamp(0.0, 1.0));
-                    des_vel = to_m.norm().mul(spd);
-                } else if self.mode == AiMode::Hunter {
-                    self.ai_state = AiState::Inspect;
-                    self.state_timer = 1.8 + self.next_rand() * 1.2;
+            let mut des_vel = Vec2::new(0.0, 0.0);
+            match self.ai_state {
+                AiState::Chase => {
+                    let stop_r = if self.mode == AiMode::Ambush { 78.0 } else { 128.0 } * self.scale;
+                    if dist_m > stop_r {
+                        let top = if self.mode == AiMode::Ambush { 520.0 } else { 360.0 };
+                        let spd = lerp(130.0, top, ((dist_m - stop_r) / 340.0).clamp(0.0, 1.0));
+                        des_vel = to_m.norm().mul(spd);
+                    } else if self.cursor_tug && self.grab_cooldown <= 0.0 {
+                        self.grabbing = true;
+                        self.grab_timer = 1.6;
+                        self.pick_wander_target();
+                        self.grab_target = self.wander_target;
+                    } else if self.mode == AiMode::PetHunter {
+                        self.ai_state = AiState::Inspect;
+                        self.state_timer = 1.8 + self.next_rand() * 1.2;
+                    }
                 }
-            }
-            AiState::Inspect => {
-                if dist_m > 175.0 * self.scale {
-                    self.ai_state = AiState::Chase;
-                } else {
-                    let d = dist_m.max(1.0);
-                    des_vel = Vec2::new(-to_m.y / d * 58.0, to_m.x / d * 58.0);
+                AiState::Inspect => {
+                    if dist_m > 175.0 * self.scale {
+                        self.ai_state = AiState::Chase;
+                    } else if self.cursor_tug && self.grab_cooldown <= 0.0 && dist_m < 130.0 * self.scale {
+                        self.grabbing = true;
+                        self.grab_timer = 1.6;
+                        self.pick_wander_target();
+                        self.grab_target = self.wander_target;
+                    } else {
+                        let d = dist_m.max(1.0);
+                        des_vel = Vec2::new(-to_m.y / d * 62.0, to_m.x / d * 62.0);
+                    }
                 }
-            }
-            AiState::Flee => {
-                des_vel = to_m.norm().mul(-420.0);
-            }
-            AiState::Wander => {
-                let w = self.wander_target.sub(self.pos);
-                let wd = w.len();
-                if wd < 55.0 {
-                    self.ai_state = AiState::Pause;
-                    self.state_timer = 1.0 + self.next_rand() * 1.4;
-                } else {
-                    let spd = (85.0 + wd * 0.45).min(235.0);
-                    des_vel = w.norm().mul(spd);
+                AiState::Flee => {
+                    des_vel = to_m.norm().mul(-440.0);
                 }
+                AiState::Wander => {
+                    let w = self.wander_target.sub(self.pos);
+                    let wd = w.len();
+                    if wd < 55.0 {
+                        self.ai_state = AiState::Pause;
+                        self.state_timer = 1.0 + self.next_rand() * 1.4;
+                    } else {
+                        let spd = (85.0 + wd * 0.45).min(235.0);
+                        des_vel = w.norm().mul(spd);
+                    }
+                }
+                AiState::Pause => {}
             }
-            AiState::Pause => {}
-        }
 
-        let accel = if self.ai_state == AiState::Flee { 6.5 } else { 4.2 };
-        self.vel = self.vel.lerp(des_vel, (accel * dt).min(1.0));
-        self.pos = self.pos.add(self.vel.mul(dt));
+            let accel = match self.ai_state {
+                AiState::Flee => 6.8,
+                AiState::Chase if self.mode == AiMode::Ambush => 8.5,
+                _ => 4.2,
+            };
+            self.vel = self.vel.lerp(des_vel, (accel * dt).min(1.0));
+            self.pos = self.pos.add(self.vel.mul(dt));
 
-        // Soft desktop bounds.
-        let pad = 85.0 * self.scale;
-        if self.pos.x < self.bounds.0 + pad {
-            self.pos.x = self.bounds.0 + pad;
-            self.vel.x = self.vel.x.abs() * 0.4;
-        } else if self.pos.x > self.bounds.2 - pad {
-            self.pos.x = self.bounds.2 - pad;
-            self.vel.x = -self.vel.x.abs() * 0.4;
-        }
-        if self.pos.y < self.bounds.1 + pad {
-            self.pos.y = self.bounds.1 + pad;
-            self.vel.y = self.vel.y.abs() * 0.4;
-        } else if self.pos.y > self.bounds.3 - pad {
-            self.pos.y = self.bounds.3 - pad;
-            self.vel.y = -self.vel.y.abs() * 0.4;
-        }
+            // Soft desktop bounds.
+            let pad = 85.0 * self.scale;
+            if self.pos.x < self.bounds.0 + pad {
+                self.pos.x = self.bounds.0 + pad;
+                self.vel.x = self.vel.x.abs() * 0.4;
+            } else if self.pos.x > self.bounds.2 - pad {
+                self.pos.x = self.bounds.2 - pad;
+                self.vel.x = -self.vel.x.abs() * 0.4;
+            }
+            if self.pos.y < self.bounds.1 + pad {
+                self.pos.y = self.bounds.1 + pad;
+                self.vel.y = self.vel.y.abs() * 0.4;
+            } else if self.pos.y > self.bounds.3 - pad {
+                self.pos.y = self.bounds.3 - pad;
+                self.vel.y = -self.vel.y.abs() * 0.4;
+            }
 
-        // Smooth heading turn (heading 0 = UP / -Y).
-        if self.vel.len() > 26.0 {
-            let target_h = self.vel.x.atan2(-self.vel.y);
-            self.heading = angle_lerp(self.heading, target_h, (7.4 * dt).min(1.0));
-        } else if matches!(self.ai_state, AiState::Inspect | AiState::Chase) && dist_m > 20.0 {
-            let target_h = to_m.x.atan2(-to_m.y);
-            self.heading = angle_lerp(self.heading, target_h, (4.8 * dt).min(1.0));
+            // Smooth heading turn (heading 0 = UP / -Y).
+            if self.vel.len() > 26.0 {
+                let target_h = self.vel.x.atan2(-self.vel.y);
+                self.heading = angle_lerp(self.heading, target_h, (7.6 * dt).min(1.0));
+            } else if (matches!(self.ai_state, AiState::Inspect | AiState::Chase)
+                || self.mode == AiMode::Ambush)
+                && dist_m > 20.0
+            {
+                let target_h = to_m.x.atan2(-to_m.y);
+                self.heading = angle_lerp(self.heading, target_h, (5.2 * dt).min(1.0));
+            }
         }
 
         self.update_gait(dt);
@@ -516,22 +634,14 @@ impl SpiderSim {
             st.ox += (self.time * 2.6 + st.phase).sin() * 18.0 * dt;
             st.oy += (self.time * 2.2 + st.phase * 1.4).cos() * 18.0 * dt;
             let r_s = st.ox.hypot(st.oy - 45.0);
-            if r_s > 165.0 {
+            if r_s > 170.0 {
                 st.ox *= 1.0 - 1.5 * dt;
                 st.oy = lerp(st.oy, 45.0, 1.5 * dt);
             }
         }
 
         self.build_batch();
-
-        if self.cursor_tug && self.mode != AiMode::Wander && dist_m < 110.0 * self.scale {
-            let fang_pos = self.local_to_world(Vec2::new(0.0, -90.0));
-            return Some((
-                lerp(mouse.x, fang_pos.x, 0.14) as i32,
-                lerp(mouse.y, fang_pos.y, 0.14) as i32,
-            ));
-        }
-        None
+        forced_cursor
     }
 
     fn update_gait(&mut self, dt: f32) {
@@ -561,6 +671,7 @@ impl SpiderSim {
                     leg.stepping = false;
                     leg.foot = leg.step_to;
                     leg.lift = 0.0;
+                    self.step_triggered = true;
                 } else {
                     let u = smootherstep(leg.step_p);
                     leg.foot = leg.step_from.lerp(leg.step_to, u);
