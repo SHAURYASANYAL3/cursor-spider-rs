@@ -419,11 +419,12 @@ impl SpiderSim {
         }
         let radius = lerp(12.0, 34.0, self.next_rand());
         let drip_len = lerp(16.0, 72.0, self.next_rand());
+        let alpha = lerp(0.55, 0.88, self.next_rand());
         self.stains.push(BloodStain {
             pos,
             radius,
             drip_len,
-            alpha: lerp(0.55, 0.88, self.next_rand()),
+            alpha,
         });
     }
 
@@ -431,16 +432,20 @@ impl SpiderSim {
         for _ in 0..14 {
             let ang = self.next_rand() * TAU;
             let spd = lerp(160.0, 480.0, self.next_rand());
+            let angle = self.next_rand() * TAU;
+            let spin = lerp(-14.0, 14.0, self.next_rand());
+            let size = lerp(12.0, 24.0, self.next_rand());
+            let life = lerp(0.8, 1.5, self.next_rand());
             if self.shards.len() >= 72 {
                 self.shards.remove(0);
             }
             self.shards.push(CursorShard {
                 pos: origin,
                 vel: Vec2::new(ang.cos() * spd, ang.sin() * spd - 90.0),
-                angle: self.next_rand() * TAU,
-                spin: lerp(-14.0, 14.0, self.next_rand()),
-                size: lerp(12.0, 24.0, self.next_rand()),
-                life: lerp(0.8, 1.5, self.next_rand()),
+                angle,
+                spin,
+                size,
+                life,
             });
         }
     }
