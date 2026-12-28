@@ -186,6 +186,11 @@ impl CompanionManager {
                 return;
             }
 
+            let _ = tx.send(CompanionEvent::Status("Searching for VS Code...".to_string()));
+
+            // Let worker cursors dart down to the taskbar/search bar first!
+            thread::sleep(Duration::from_millis(900));
+
             let _ = tx.send(CompanionEvent::ExecutionStarted("Opening editor & coding...".to_string()));
 
             // Open the file in the first available editor: VS Code -> Cursor -> Antigravity -> Notepad++ -> Notepad.

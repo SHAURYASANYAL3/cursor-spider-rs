@@ -757,6 +757,9 @@ fn main() {
                         speech_text = Some((msg, Instant::now() + Duration::from_secs(6)));
                     }
                     CompanionEvent::Status(msg) => {
+                        if msg.starts_with("Searching") {
+                            sim.set_ide_event(IdeState::Searching, None, 0.0);
+                        }
                         speech_text = Some((msg, Instant::now() + Duration::from_secs(4)));
                     }
                 }

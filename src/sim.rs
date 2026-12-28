@@ -221,6 +221,7 @@ pub enum IdeState {
     None,
     IdeIdle,
     Terminal,
+    Searching,
     Running,
     Success,
     Error,
@@ -964,15 +965,27 @@ impl SpiderSim {
             self.gashes.retain(|g| g.life > 0.0);
         }
 
-        // Update detached coding worker cursors (fly to editor & scribble when Running).
+        // Update detached worker cursors:
+        //   Searching -> burst down to taskbar/Start search bar and dart around
+        //   Running   -> swoop up to the editor & scribble like coding bees
+        //   otherwise -> fly back home and merge into the spider's body
+        let searching = self.ide_state == IdeState::Searching;
         let working = self.ide_state == IdeState::Running;
-        let work_target = self
-            .perch_target
-            .unwrap_or_else(|| self.pos.add(Vec2::new(140.0 * self.scale, -80.0 * self.scale)));
+        let active_mission = searching || working;
+        let taskbar_target = Vec2::new(
+            (self.bounds.0 + self.bounds.2) * 0.5,
+            (self.bounds.3 - 34.0).max(self.bounds.1 + 100.0),
+        );
+        let work_target = if searching {
+            taskbar_target
+        } else {
+            self.perch_target
+                .unwrap_or_else(|| self.pos.add(Vec2::new(140.0 * self.scale, -80.0 * self.scale)))
+        };
         for (i, w) in self.workers.iter_mut().enumerate() {
-            let phase = self.time * 4.5 + i as f32 * 1.05;
+            let phase = self.time * (if searching { 7.5 } else { 4.5 }) + i as f32 * 1.05;
             w.phase = phase;
-            if working && !w.active {
+            if active_mission && !w.active {
                 w.active = true;
                 w.pos = self.pos;
                 w.vel = Vec2::new(0.0, 0.0);
@@ -980,23 +993,28 @@ impl SpiderSim {
             if !w.active {
                 continue;
             }
-            let dest = if working {
-                // Orbit & dart rapidly like tiny cursors writing code across editor lines.
-                Vec2::new(
-                    work_target.x + phase.cos() * (56.0 + (i % 3) as f32 * 22.0) * self.scale,
-                    work_target.y + (phase * 1.7).sin() * 34.0 * self.scale + (i as f32 - 2.5) * 14.0,
-                )
+            let dest = if active_mission {
+                if searching {
+                    Vec2::new(
+                        work_target.x + phase.cos() * (80.0 + (i % 3) as f32 * 28.0),
+                        work_target.y + (phase * 1.9).sin() * 18.0,
+                    )
+                } else {
+                    Vec2::new(
+                        work_target.x + phase.cos() * (56.0 + (i % 3) as f32 * 22.0) * self.scale,
+                        work_target.y + (phase * 1.7).sin() * 34.0 * self.scale + (i as f32 - 2.5) * 14.0,
+                    )
+                }
             } else {
-                // Fly back home and merge into the spider's body.
                 self.pos
             };
             let to_d = dest.sub(w.pos);
             let dist_d = to_d.len();
-            if !working && dist_d < 18.0 * self.scale {
+            if !active_mission && dist_d < 18.0 * self.scale {
                 w.active = false;
                 continue;
             }
-            let accel = to_d.mul(16.0).sub(w.vel.mul(6.5));
+            let accel = to_d.mul(18.0).sub(w.vel.mul(6.5));
             w.vel = w.vel.add(accel.mul(dt));
             w.pos = w.pos.add(w.vel.mul(dt));
             if w.vel.len() > 8.0 {
