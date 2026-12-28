@@ -154,6 +154,15 @@ pub struct CursorShard {
     pub spin: f32,
     pub size: f32,
     pub life: f32,
+    pub is_blood: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ClawGash {
+    pub pos: Vec2,
+    pub angle: f32,
+    pub len: f32,
+    pub life: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -214,6 +223,7 @@ pub struct SpiderSim {
     pub paused: bool,
     pub chaos: bool,
     pub step_triggered: bool,
+    pub shatter_triggered: bool,
     pub bounds: (f32, f32, f32, f32),
 
     time: f32,
@@ -241,6 +251,7 @@ pub struct SpiderSim {
     pub ghosts: Vec<GhostPulse>,
     pub stains: Vec<BloodStain>,
     pub shards: Vec<CursorShard>,
+    pub gashes: Vec<ClawGash>,
 }
 
 const INTRO_DURATION: f32 = 2.0;
@@ -371,6 +382,7 @@ impl SpiderSim {
             paused: false,
             chaos: false,
             step_triggered: false,
+            shatter_triggered: false,
             bounds,
             time: 0.0,
             chaos_timer: 0.0,
@@ -393,8 +405,9 @@ impl SpiderSim {
             shadows: Vec::with_capacity(96),
             silk: None,
             ghosts: Vec::with_capacity(6),
-            stains: Vec::with_capacity(48),
-            shards: Vec::with_capacity(64),
+            stains: Vec::with_capacity(64),
+            shards: Vec::with_capacity(96),
+            gashes: Vec::with_capacity(16),
         };
         sim.snap_legs();
         sim.build_batch(start);
@@ -407,45 +420,86 @@ impl SpiderSim {
         if self.chaos {
             self.shatter_cursor(mouse);
             self.spawn_stain(mouse);
+            self.spawn_gash(mouse);
         } else {
             self.stains.clear();
             self.shards.clear();
+            self.gashes.clear();
+        }
+    }
+
+    fn spawn_gash(&mut self, origin: Vec2) {
+        let base_ang = lerp(-0.9, 0.9, self.next_rand());
+        // Triple parallel claw slash marks tearing across the cursor.
+        for k in -1..=1 {
+            if self.gashes.len() >= 18 {
+                self.gashes.remove(0);
+            }
+            let off_x = (k as f32) * 18.0;
+            let off_y = (k as f32) * 12.0;
+            let len = lerp(90.0, 175.0, self.next_rand());
+            self.gashes.push(ClawGash {
+                pos: Vec2::new(origin.x + off_x, origin.y + off_y),
+                angle: base_ang + lerp(-0.08, 0.08, self.next_rand()),
+                len,
+                life: 1.0,
+            });
         }
     }
 
     fn spawn_stain(&mut self, pos: Vec2) {
-        if self.stains.len() >= 48 {
+        if self.stains.len() >= 64 {
             self.stains.remove(0);
         }
-        let radius = lerp(12.0, 34.0, self.next_rand());
-        let drip_len = lerp(16.0, 72.0, self.next_rand());
-        let alpha = lerp(0.55, 0.88, self.next_rand());
+        let radius = lerp(16.0, 44.0, self.next_rand());
+        let drip_len = lerp(24.0, 110.0, self.next_rand());
+        let alpha = lerp(0.65, 0.94, self.next_rand());
         self.stains.push(BloodStain {
             pos,
             radius,
             drip_len,
             alpha,
         });
+        // Spray 2 satellite droplets for realistic splatter.
+        for _ in 0..2 {
+            if self.stains.len() >= 64 {
+                self.stains.remove(0);
+            }
+            let ox = lerp(-55.0, 55.0, self.next_rand());
+            let oy = lerp(-40.0, 45.0, self.next_rand());
+            let r = lerp(5.0, 13.0, self.next_rand());
+            let d = lerp(10.0, 42.0, self.next_rand());
+            let a = lerp(0.55, 0.85, self.next_rand());
+            self.stains.push(BloodStain {
+                pos: Vec2::new(pos.x + ox, pos.y + oy),
+                radius: r,
+                drip_len: d,
+                alpha: a,
+            });
+        }
     }
 
     fn shatter_cursor(&mut self, origin: Vec2) {
-        for _ in 0..14 {
+        self.shatter_triggered = true;
+        for i in 0..22 {
             let ang = self.next_rand() * TAU;
-            let spd = lerp(160.0, 480.0, self.next_rand());
+            let spd = lerp(180.0, 560.0, self.next_rand());
             let angle = self.next_rand() * TAU;
-            let spin = lerp(-14.0, 14.0, self.next_rand());
-            let size = lerp(12.0, 24.0, self.next_rand());
-            let life = lerp(0.8, 1.5, self.next_rand());
-            if self.shards.len() >= 72 {
+            let spin = lerp(-18.0, 18.0, self.next_rand());
+            let size = lerp(11.0, 26.0, self.next_rand());
+            let life = lerp(0.85, 1.65, self.next_rand());
+            let is_blood = i % 2 == 0;
+            if self.shards.len() >= 96 {
                 self.shards.remove(0);
             }
             self.shards.push(CursorShard {
                 pos: origin,
-                vel: Vec2::new(ang.cos() * spd, ang.sin() * spd - 90.0),
+                vel: Vec2::new(ang.cos() * spd, ang.sin() * spd - 110.0),
                 angle,
                 spin,
                 size,
                 life,
+                is_blood,
             });
         }
     }
@@ -519,6 +573,7 @@ impl SpiderSim {
 
     pub fn update(&mut self, dt: f32, mouse: Vec2) -> Option<(i32, i32)> {
         self.step_triggered = false;
+        self.shatter_triggered = false;
         if self.paused {
             return None;
         }
@@ -722,30 +777,35 @@ impl SpiderSim {
 
         self.update_gait(dt);
 
-        // Secret visual-only Chaos Mode: blood stains, cursor shattering, feral speed.
+        // Secret visual-only Chaos Mode: blood splatters, claw gashes, cursor shattering, feral speed.
         if self.chaos {
             self.chaos_timer -= dt;
             if self.chaos_timer <= 0.0 {
-                self.chaos_timer = lerp(0.28, 0.65, self.next_rand());
-                let rx = self.pos.x + lerp(-120.0, 120.0, self.next_rand());
-                let ry = self.pos.y + lerp(-120.0, 120.0, self.next_rand());
+                self.chaos_timer = lerp(0.24, 0.55, self.next_rand());
+                let rx = self.pos.x + lerp(-130.0, 130.0, self.next_rand());
+                let ry = self.pos.y + lerp(-130.0, 130.0, self.next_rand());
                 self.spawn_stain(Vec2::new(rx, ry));
-                if self.next_rand() < 0.48 {
+                if self.next_rand() < 0.62 {
                     self.shatter_cursor(mouse);
                     self.spawn_stain(mouse);
+                    self.spawn_gash(mouse);
                 }
             }
             for st in &mut self.stains {
-                st.alpha = (st.alpha - dt * 0.045).max(0.0);
+                st.alpha = (st.alpha - dt * 0.035).max(0.0);
             }
             self.stains.retain(|st| st.alpha > 0.04);
             for sh in &mut self.shards {
-                sh.vel.y += 620.0 * dt;
+                sh.vel.y += 640.0 * dt;
                 sh.pos = sh.pos.add(sh.vel.mul(dt));
                 sh.angle += sh.spin * dt;
                 sh.life -= dt;
             }
             self.shards.retain(|sh| sh.life > 0.0);
+            for g in &mut self.gashes {
+                g.life -= dt * 0.85;
+            }
+            self.gashes.retain(|g| g.life > 0.0);
         }
 
         // Scurrying stray micro-cursors beneath/behind the body.
@@ -806,6 +866,7 @@ impl SpiderSim {
                     leg.step_to = Vec2::new(pred.x + jitter_x, pred.y + jitter_y);
                     leg.step_dur = (0.155 - cur_spd * 0.00018).clamp(0.085, 0.165);
                     group_busy[leg.gait_group] = true;
+                    self.step_triggered = true;
                 }
             }
         }
@@ -1074,6 +1135,12 @@ impl SpiderSim {
                 min_y = min_y.min(sh.pos.y - sh.size);
                 max_x = max_x.max(sh.pos.x + sh.size);
                 max_y = max_y.max(sh.pos.y + sh.size);
+            }
+            for g in &self.gashes {
+                min_x = min_x.min(g.pos.x - g.len * 0.6);
+                min_y = min_y.min(g.pos.y - g.len * 0.6);
+                max_x = max_x.max(g.pos.x + g.len * 0.6);
+                max_y = max_y.max(g.pos.y + g.len * 0.6);
             }
         }
         (

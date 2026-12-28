@@ -313,42 +313,46 @@ fn add_tray_icon(hwnd: HWND) -> NOTIFYICONDATAW {
     nid
 }
 
-/// Synthesize a crisp 85 ms spider footstep tap (mono 44.1 kHz 16-bit PCM WAV) in memory.
-/// Zero external files, clearly audible on speakers and Bluetooth headphones, never silent.
-fn build_footstep_wav() -> Vec<u8> {
+/// Synthesize a crisp 85 ms chitin-tap (shatter=false) or 150 ms crunch-slash (shatter=true).
+fn build_wav(shatter: bool) -> Vec<u8> {
     const SR: u32 = 44_100;
-    const SAMPLES: u32 = 3_748; // ~85 ms
-    let data_bytes = SAMPLES * 2;
+    let samples: u32 = if shatter { 6_615 } else { 3_748 };
+    let data_bytes = samples * 2;
     let mut wav = Vec::with_capacity(44 + data_bytes as usize);
 
-    // 44-byte RIFF WAVE PCM header
     wav.extend_from_slice(b"RIFF");
     wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
     wav.extend_from_slice(b"WAVE");
     wav.extend_from_slice(b"fmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes()); // PCM chunk size
-    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM format
-    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
     wav.extend_from_slice(&SR.to_le_bytes());
-    wav.extend_from_slice(&(SR * 2).to_le_bytes()); // byte rate
-    wav.extend_from_slice(&2u16.to_le_bytes()); // block align
-    wav.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    wav.extend_from_slice(&(SR * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
     wav.extend_from_slice(b"data");
     wav.extend_from_slice(&data_bytes.to_le_bytes());
 
-    // Deterministic short chitin click + warm low woody tap with smooth decay.
-    let mut noise_state: u32 = 0x1357_9BDF;
-    for i in 0..SAMPLES {
+    let mut noise_state: u32 = if shatter { 0xCAFE_BABE } else { 0x1357_9BDF };
+    for i in 0..samples {
         let t = i as f32 / SR as f32;
         noise_state = noise_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         let noise = ((noise_state >> 16) as f32 / 32_768.0) - 1.0;
 
-        let click_env = (-t * 220.0).exp();
-        let tap_env = (-t * 52.0).exp();
-        let click = (t * 2_400.0 * std::f32::consts::TAU).sin() * 0.45 * click_env
-            + noise * 0.35 * (-t * 360.0).exp();
-        let tap = (t * 380.0 * std::f32::consts::TAU).sin() * 0.55 * tap_env;
-        let sample = ((click + tap) * 20_000.0).clamp(-26_000.0, 26_000.0) as i16;
+        let s = if shatter {
+            // Harsh bone/cursor shatter crunch + descending slash sweep.
+            let freq = 1_800.0 * (-t * 14.0).exp() + 180.0;
+            noise * 0.72 * (-t * 24.0).exp()
+                + (t * freq * std::f32::consts::TAU).sin() * 0.45 * (-t * 30.0).exp()
+        } else {
+            let click_env = (-t * 220.0).exp();
+            let tap_env = (-t * 52.0).exp();
+            (t * 2_400.0 * std::f32::consts::TAU).sin() * 0.45 * click_env
+                + noise * 0.35 * (-t * 360.0).exp()
+                + (t * 380.0 * std::f32::consts::TAU).sin() * 0.55 * tap_env
+        };
+        let sample = (s * 24_000.0).clamp(-30_000.0, 30_000.0) as i16;
         wav.extend_from_slice(&sample.to_le_bytes());
     }
     wav
@@ -413,8 +417,9 @@ fn main() {
         let mut sim = SpiderSim::new(start, bounds);
         let mut renderer = Renderer::new();
 
-        // Pre-synthesize a crisp ~7.5 KB footstep click WAV in memory (zero external files).
-        let step_wav_bytes = build_footstep_wav();
+        // Pre-synthesize footstep + shatter crunch WAVs in memory (zero external files).
+        let step_wav_bytes = build_wav(false);
+        let shatter_wav_bytes = build_wav(true);
         // Play once on launch so audio output is immediately verifiable.
         PlaySoundW(
             step_wav_bytes.as_ptr() as *const u16,
@@ -580,7 +585,14 @@ fn main() {
                 SetCursorPos(tx, ty);
             }
 
-            if sim.step_triggered && !muted && last_step.elapsed() >= Duration::from_millis(110) {
+            if sim.shatter_triggered && !muted {
+                last_step = Instant::now();
+                PlaySoundW(
+                    shatter_wav_bytes.as_ptr() as *const u16,
+                    null_mut(),
+                    SND_ASYNC | SND_MEMORY | SND_NODEFAULT,
+                );
+            } else if sim.step_triggered && !muted && last_step.elapsed() >= Duration::from_millis(85) {
                 last_step = Instant::now();
                 PlaySoundW(
                     step_wav_bytes.as_ptr() as *const u16,
@@ -607,6 +619,7 @@ fn main() {
                 &sim.ghosts,
                 &sim.stains,
                 &sim.shards,
+                &sim.gashes,
                 sim.silk,
                 sim.chaos,
                 sim.theme,

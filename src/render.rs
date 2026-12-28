@@ -1,4 +1,4 @@
-use crate::sim::{BloodStain, CursorInstance, CursorShard, GhostPulse, ShadowBlob, SilkLine, SpriteKind, Theme};
+use crate::sim::{BloodStain, ClawGash, CursorInstance, CursorShard, GhostPulse, ShadowBlob, SilkLine, SpriteKind, Theme};
 
 const SPRITE_SZ: usize = 56;
 
@@ -90,6 +90,7 @@ impl Renderer {
         ghosts: &[GhostPulse],
         stains: &[BloodStain],
         shards: &[CursorShard],
+        gashes: &[ClawGash],
         silk: Option<SilkLine>,
         chaos: bool,
         theme: Theme,
@@ -211,18 +212,49 @@ impl Renderer {
             }
         }
 
-        // Pass 3 (chaos mode): flying shattered cursor shards tumbling outward.
+        // Pass 3 (chaos mode): flying shattered cursor shards (mix of bone-white & blood-crimson).
         for sh in shards {
+            let spr = if sh.is_blood { &self.atlas.fang } else { &self.atlas.normal };
             blit_sprite_fp(
                 buf,
                 width,
                 height,
-                &self.atlas.fang,
+                spr,
                 sh.pos.x - origin_x as f32,
                 sh.pos.y - origin_y as f32,
                 sh.size,
                 sh.angle,
                 sh.life.clamp(0.0, 1.0),
+            );
+        }
+
+        // Pass 4 (chaos mode): triple crimson claw gashes tearing across the screen.
+        for g in gashes {
+            let hx = g.angle.cos() * g.len * 0.5;
+            let hy = g.angle.sin() * g.len * 0.5;
+            let gx = g.pos.x - origin_x as f32;
+            let gy = g.pos.y - origin_y as f32;
+            draw_silk_line(
+                buf,
+                width,
+                height,
+                gx - hx,
+                gy - hy,
+                gx + hx,
+                gy + hy,
+                (235, 18, 28),
+                g.life.clamp(0.0, 1.0) * 0.92,
+            );
+            draw_silk_line(
+                buf,
+                width,
+                height,
+                gx - hx * 0.7,
+                gy - hy * 0.7 + 1.5,
+                gx + hx * 0.7,
+                gy + hy * 0.7 + 1.5,
+                (255, 210, 210),
+                g.life.clamp(0.0, 1.0) * 0.65,
             );
         }
     }
