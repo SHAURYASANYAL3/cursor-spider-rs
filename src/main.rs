@@ -19,8 +19,8 @@ use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen, CreateSolidBrush, DeleteDC,
     DeleteObject, DrawTextW, GetDC, ReleaseDC, RoundRect, SelectObject, SetBkMode, SetTextColor,
     AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
-    DIB_RGB_COLORS, DT_CENTER, DT_VCENTER, DT_WORDBREAK, HBITMAP, HDC, HGDIOBJ, PS_SOLID,
-    TRANSPARENT,
+    DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_VCENTER, DT_WORDBREAK, HBITMAP, HDC, HGDIOBJ,
+    PS_SOLID, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{
@@ -250,13 +250,52 @@ impl DibSurface {
         std::slice::from_raw_parts_mut(self.bits, self.width * self.height * 4)
     }
 
-    /// Draw a crisp dark-crimson floating speech bubble above the spider using GDI.
+    /// Draw a responsive dark-crimson floating speech bubble sized to fit the message text.
     unsafe fn draw_speech_bubble(&mut self, text: &str, cx: i32, top_y: i32, chaos: bool) {
-        let bw = 280i32.min(self.width as i32 - 16);
-        let bh = 54i32;
-        if bw < 80 || self.height < 120 {
+        if self.width < 120 || self.height < 120 {
             return;
         }
+        let max_bw = 420i32.min(self.width as i32 - 16);
+        let pad_x = 12i32;
+        let pad_y = 10i32;
+
+        let font = CreateFontW(
+            -15,
+            0,
+            0,
+            0,
+            700,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            wide("Segoe UI").as_ptr(),
+        );
+        let old_font = SelectObject(self.mem_dc, font as HGDIOBJ);
+        let mut wtext = wide(text);
+        let text_len = (wtext.len().saturating_sub(1)) as i32;
+
+        // Measure wrapped text height/width dynamically with DT_CALCRECT.
+        let mut calc = RECT {
+            left: 0,
+            top: 0,
+            right: (max_bw - pad_x * 2).max(120),
+            bottom: 0,
+        };
+        DrawTextW(
+            self.mem_dc,
+            wtext.as_mut_ptr(),
+            text_len,
+            &mut calc,
+            DT_CALCRECT | DT_WORDBREAK | DT_CENTER,
+        );
+
+        let bw = (calc.right - calc.left + pad_x * 2).clamp(150, max_bw);
+        let bh = (calc.bottom - calc.top + pad_y * 2).clamp(44, (self.height as i32 - 24).max(44));
         let x0 = (cx - bw / 2).clamp(8, self.width as i32 - bw - 8);
         let y0 = (top_y - bh - 10).clamp(8, self.height as i32 - bh - 8);
         let x1 = x0 + bw;
@@ -276,36 +315,18 @@ impl DibSurface {
         DeleteObject(pen as HGDIOBJ);
         DeleteObject(brush as HGDIOBJ);
 
-        let font = CreateFontW(
-            -15,
-            0,
-            0,
-            0,
-            700,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            wide("Segoe UI").as_ptr(),
-        );
-        let old_font = SelectObject(self.mem_dc, font as HGDIOBJ);
         SetBkMode(self.mem_dc, TRANSPARENT as i32);
         SetTextColor(self.mem_dc, text_col);
         let mut rect = RECT {
-            left: x0 + 8,
-            top: y0 + 4,
-            right: x1 - 8,
-            bottom: y1 - 4,
+            left: x0 + pad_x,
+            top: y0 + pad_y,
+            right: x1 - pad_x,
+            bottom: y1 - pad_y,
         };
-        let mut wtext = wide(text);
         DrawTextW(
             self.mem_dc,
             wtext.as_mut_ptr(),
-            (wtext.len().saturating_sub(1)) as i32,
+            text_len,
             &mut rect,
             DT_CENTER | DT_VCENTER | DT_WORDBREAK,
         );
