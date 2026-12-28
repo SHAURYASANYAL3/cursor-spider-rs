@@ -150,19 +150,35 @@ impl CompanionManager {
 
         thread::spawn(move || {
             let prompt = ask_input(
-                "Enter Python code to save & run (or leave default for Hello World):",
-                "Cursor Spider — Run Python Task",
+                "Describe what to build OR paste Python code directly:",
+                "Cursor Spider — AI Python Task",
                 "print('Hello from Cursor Spider RS!')",
             );
-            let Some(code) = prompt else {
+            let Some(raw_input) = prompt else {
                 let _ = tx.send(CompanionEvent::ExecutionFailed("Cancelled".to_string()));
                 return;
             };
-            let code = code.trim().to_string();
-            if code.is_empty() {
-                let _ = tx.send(CompanionEvent::ExecutionFailed("Empty code".to_string()));
+            let raw_input = raw_input.trim().to_string();
+            if raw_input.is_empty() {
+                let _ = tx.send(CompanionEvent::ExecutionFailed("Empty input".to_string()));
                 return;
             }
+
+            // If the user typed natural English instead of Python code, ask AI to generate it!
+            let code = if looks_like_python(&raw_input) {
+                raw_input
+            } else {
+                let _ = tx.send(CompanionEvent::Status("Generating Python code...".to_string()));
+                match crate::ai::generate_python_code(&raw_input) {
+                    Some(gen) => gen,
+                    None => {
+                        let _ = tx.send(CompanionEvent::ExecutionFailed(
+                            "Could not generate code (Ollama/API offline)".to_string(),
+                        ));
+                        return;
+                    }
+                }
+            };
 
             let workspace = match std::env::var_os("USERPROFILE") {
                 Some(home) => PathBuf::from(home).join("CursorSpiderWorkspace"),
@@ -231,6 +247,20 @@ impl CompanionManager {
             }
         });
     }
+}
+
+/// Heuristic: distinguish actual Python code from a natural-language request.
+fn looks_like_python(s: &str) -> bool {
+    let low = s.to_ascii_lowercase();
+    s.contains('\n')
+        || low.contains("print(")
+        || low.contains("import ")
+        || low.contains("from ")
+        || low.contains("def ")
+        || low.contains("class ")
+        || low.contains("for ")
+        || low.contains("while ")
+        || s.contains('=')
 }
 
 fn find_vscode_exe() -> Option<PathBuf> {

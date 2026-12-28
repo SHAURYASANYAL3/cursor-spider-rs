@@ -344,6 +344,82 @@ fn detect_ollama_model() -> Option<String> {
     run_ps_text(script)
 }
 
+/// Generate clean, runnable Python code from a natural-language request using configured API
+/// or local Ollama (preferring any installed coder model like qwen2.5-coder).
+pub fn generate_python_code(request: &str) -> Option<String> {
+    let cfg = AiConfig::load();
+    let sys = "Return ONLY valid, runnable Python code with no markdown fences, no backticks, and no explanation. Keep it short and self-contained.";
+    let safe_sys = sys.replace('\'', "''");
+    let safe_req = request.replace('\'', "''");
+
+    let raw = if !cfg.api_key.is_empty() {
+        let url = if cfg.api_url.is_empty() {
+            "https://api.openai.com/v1/chat/completions"
+        } else {
+            &cfg.api_url
+        };
+        let model = if cfg.api_model.is_empty() {
+            "gpt-4o-mini"
+        } else {
+            &cfg.api_model
+        };
+        let script = format!(
+            "$body = @{{ model='{model}'; max_tokens=400; messages=@(@{{role='system';content='{safe_sys}'}},@{{role='user';content='{safe_req}'}}) }} | ConvertTo-Json -Depth 4 -Compress; \
+             $h = @{{ Authorization='Bearer {}'; 'Content-Type'='application/json' }}; \
+             (Invoke-RestMethod -Uri '{url}' -Method Post -Headers $h -Body $body -TimeoutSec 25).choices[0].message.content",
+            cfg.api_key.replace('\'', "''")
+        );
+        run_ps_multiline(&script)?
+    } else {
+        ensure_ollama_running();
+        let model = detect_coder_ollama_model()
+            .or_else(|| if cfg.ollama_model.is_empty() { None } else { Some(cfg.ollama_model.clone()) })
+            .or_else(detect_ollama_model)?;
+        let ollama_script = format!(
+            "$body = @{{ model='{model}'; stream=$false; prompt='{safe_sys}\nRequest: {safe_req}\nPython code:' }} | ConvertTo-Json -Compress; \
+             (Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/generate' -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 45).response"
+        );
+        run_ps_multiline(&ollama_script)?
+    };
+
+    Some(strip_code_fences(&raw))
+}
+
+fn detect_coder_ollama_model() -> Option<String> {
+    let script = "$m = (Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -TimeoutSec 2).models | Where-Object { $_.name -match 'coder' } | Select-Object -First 1; if ($m) { $m.name }";
+    run_ps_text(script)
+}
+
+fn run_ps_multiline(script: &str) -> Option<String> {
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+fn strip_code_fences(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("```") {
+        let after_lang = rest
+            .split_once('\n')
+            .map(|(_, body)| body)
+            .unwrap_or(rest);
+        after_lang.trim_end().trim_end_matches("```").trim().to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 fn run_ps_text(script: &str) -> Option<String> {
     let out = Command::new("powershell")
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script])
