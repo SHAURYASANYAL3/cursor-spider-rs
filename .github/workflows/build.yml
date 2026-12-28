@@ -13,8 +13,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust toolchains (stable for tests, nightly + rust-src for min-sized build)
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+          targets: x86_64-pc-windows-msvc
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
@@ -22,12 +25,15 @@ jobs:
       - name: Run unit tests
         run: cargo test
 
-      - name: Build release binary
-        run: cargo build --release
-
-      - name: Rename binary
+      - name: Build min-sized release binary (build-std + panic_immediate_abort)
         shell: pwsh
-        run: Copy-Item target/release/cursor-spider-rs.exe CursorSpiderRS.exe
+        env:
+          RUSTFLAGS: "-Zlocation-detail=none -Zfmt-debug=none -C panic=immediate-abort -C link-arg=/OPT:REF -C link-arg=/OPT:ICF"
+        run: |
+          cargo build -Z build-std=std,panic_abort --target x86_64-pc-windows-msvc --release
+          Copy-Item target/x86_64-pc-windows-msvc/release/cursor-spider-rs.exe CursorSpiderRS.exe
+          $kb = [math]::Round((Get-Item CursorSpiderRS.exe).Length / 1KB, 1)
+          Write-Output "FINAL_EXE_SIZE_KB: $kb"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
