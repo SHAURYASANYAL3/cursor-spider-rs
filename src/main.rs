@@ -312,27 +312,45 @@ fn add_tray_icon(hwnd: HWND) -> NOTIFYICONDATAW {
     nid
 }
 
-/// Load Windows Navigation Start.wav and amplify its very quiet (2.8% peak) PCM samples
-/// so footsteps are clearly audible on normal speakers/headphones.
-fn load_footstep_wav() -> Option<Vec<u8>> {
-    let mut wav = std::fs::read(r"C:\Windows\Media\Windows Navigation Start.wav").ok()?;
-    // Find the "data" subchunk so we only amplify PCM samples.
-    let search_end = wav.len().saturating_sub(8).min(256);
-    if let Some(pos) = (12..search_end).find(|&i| &wav[i..i + 4] == b"data") {
-        let data_len = u32::from_le_bytes([wav[pos + 4], wav[pos + 5], wav[pos + 6], wav[pos + 7]]) as usize;
-        let start = pos + 8;
-        let end = (start + data_len).min(wav.len());
-        let mut i = start;
-        while i + 1 < end {
-            let s = i16::from_le_bytes([wav[i], wav[i + 1]]) as i32;
-            let boosted = (s * 14).clamp(-20_000, 20_000) as i16;
-            let b = boosted.to_le_bytes();
-            wav[i] = b[0];
-            wav[i + 1] = b[1];
-            i += 2;
-        }
+/// Synthesize a crisp 85 ms spider footstep tap (mono 44.1 kHz 16-bit PCM WAV) in memory.
+/// Zero external files, clearly audible on speakers and Bluetooth headphones, never silent.
+fn build_footstep_wav() -> Vec<u8> {
+    const SR: u32 = 44_100;
+    const SAMPLES: u32 = 3_748; // ~85 ms
+    let data_bytes = SAMPLES * 2;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+
+    // 44-byte RIFF WAVE PCM header
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes()); // PCM chunk size
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM format
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&SR.to_le_bytes());
+    wav.extend_from_slice(&(SR * 2).to_le_bytes()); // byte rate
+    wav.extend_from_slice(&2u16.to_le_bytes()); // block align
+    wav.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+
+    // Deterministic short chitin click + warm low woody tap with smooth decay.
+    let mut noise_state: u32 = 0x1357_9BDF;
+    for i in 0..SAMPLES {
+        let t = i as f32 / SR as f32;
+        noise_state = noise_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let noise = ((noise_state >> 16) as f32 / 32_768.0) - 1.0;
+
+        let click_env = (-t * 220.0).exp();
+        let tap_env = (-t * 52.0).exp();
+        let click = (t * 2_400.0 * std::f32::consts::TAU).sin() * 0.45 * click_env
+            + noise * 0.35 * (-t * 360.0).exp();
+        let tap = (t * 380.0 * std::f32::consts::TAU).sin() * 0.55 * tap_env;
+        let sample = ((click + tap) * 20_000.0).clamp(-26_000.0, 26_000.0) as i16;
+        wav.extend_from_slice(&sample.to_le_bytes());
     }
-    Some(wav)
+    wav
 }
 
 fn main() {
@@ -394,8 +412,14 @@ fn main() {
         let mut sim = SpiderSim::new(start, bounds);
         let mut renderer = Renderer::new();
 
-        // Preload & amplify the tiny Windows click WAV once (~11 KB) into memory.
-        let step_wav_bytes: Option<Vec<u8>> = load_footstep_wav();
+        // Pre-synthesize a crisp ~7.5 KB footstep click WAV in memory (zero external files).
+        let step_wav_bytes = build_footstep_wav();
+        // Play once on launch so audio output is immediately verifiable.
+        PlaySoundW(
+            step_wav_bytes.as_ptr() as *const u16,
+            null_mut(),
+            SND_ASYNC | SND_MEMORY | SND_NODEFAULT,
+        );
         let mut muted = false;
         let mut last_step = Instant::now();
         let mut msg: MSG = std::mem::zeroed();
@@ -546,15 +570,13 @@ fn main() {
                 SetCursorPos(tx, ty);
             }
 
-            if sim.step_triggered && !muted && last_step.elapsed() >= Duration::from_millis(120) {
+            if sim.step_triggered && !muted && last_step.elapsed() >= Duration::from_millis(110) {
                 last_step = Instant::now();
-                if let Some(ref wav) = step_wav_bytes {
-                    PlaySoundW(
-                        wav.as_ptr() as *const u16,
-                        null_mut(),
-                        SND_ASYNC | SND_MEMORY | SND_NODEFAULT,
-                    );
-                }
+                PlaySoundW(
+                    step_wav_bytes.as_ptr() as *const u16,
+                    null_mut(),
+                    SND_ASYNC | SND_MEMORY | SND_NODEFAULT,
+                );
             }
 
             let (min_x, min_y, max_x, max_y) = sim.visual_bounds();
