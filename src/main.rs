@@ -806,7 +806,14 @@ fn main() {
                 );
             }
 
-            let (min_x, min_y, max_x, max_y) = sim.visual_bounds();
+            let (mut min_x, mut min_y, mut max_x, max_y) = sim.visual_bounds();
+            if speech_text.is_some() {
+                // Ensure the overlay DIB is wide & tall enough so the speech bubble never clips.
+                let cx = sim.pos.x as i32;
+                min_x = min_x.min(cx - 230);
+                max_x = max_x.max(cx + 230);
+                min_y = min_y.min(sim.pos.y as i32 - (175.0 * sim.scale) as i32);
+            }
             let w = (max_x - min_x).clamp(64, 1600) as usize;
             let h = (max_y - min_y).clamp(64, 1600) as usize;
 
