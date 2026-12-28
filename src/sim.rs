@@ -438,9 +438,10 @@ impl SpiderSim {
             let off_x = (k as f32) * 18.0;
             let off_y = (k as f32) * 12.0;
             let len = lerp(90.0, 175.0, self.next_rand());
+            let angle = base_ang + lerp(-0.08, 0.08, self.next_rand());
             self.gashes.push(ClawGash {
                 pos: Vec2::new(origin.x + off_x, origin.y + off_y),
-                angle: base_ang + lerp(-0.08, 0.08, self.next_rand()),
+                angle,
                 len,
                 life: 1.0,
             });
