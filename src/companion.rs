@@ -191,17 +191,6 @@ impl CompanionManager {
                 return;
             }
 
-            // Explicit user confirmation before creating/opening/executing any code.
-            let confirm_msg = format!(
-                "Open in VS Code and run this Python file?\n\nDirectory: {}\nCommand: python spider_task.py\n\nCode:\n{}",
-                workspace.display(),
-                code.chars().take(240).collect::<String>()
-            );
-            if !confirm_dialog(&confirm_msg, "Cursor Spider — Confirm Execution") {
-                let _ = tx.send(CompanionEvent::ExecutionFailed("Execution cancelled".to_string()));
-                return;
-            }
-
             let _ = tx.send(CompanionEvent::Status("Searching for VS Code...".to_string()));
 
             // Let worker cursors dart down to the taskbar/search bar first!
@@ -334,23 +323,6 @@ fn ask_input(prompt: &str, title: &str, default: &str) -> Option<String> {
         return None;
     }
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
-fn confirm_dialog(msg: &str, title: &str) -> bool {
-    let sm = msg.replace('\'', "''");
-    let st = title.replace('\'', "''");
-    let ps = format!(
-        "Add-Type -AssemblyName System.Windows.Forms; \
-         [System.Windows.Forms.MessageBox]::Show('{sm}', '{st}', 'YesNo', 'Warning')"
-    );
-    let out = Command::new("powershell")
-        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-    match out {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).trim() == "Yes",
-        Err(_) => false,
-    }
 }
 
 #[cfg(test)]
