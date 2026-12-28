@@ -205,15 +205,15 @@ impl CompanionManager {
             let _ = tx.send(CompanionEvent::Status("Searching for VS Code...".to_string()));
 
             // Let worker cursors dart down to the taskbar/search bar first!
-            thread::sleep(Duration::from_millis(900));
+            thread::sleep(Duration::from_millis(1200));
 
             let _ = tx.send(CompanionEvent::ExecutionStarted("Opening editor & coding...".to_string()));
 
             // Open the file in the first available editor: VS Code -> Cursor -> Antigravity -> Notepad++ -> Notepad.
             open_in_best_editor(&file_path);
 
-            // Give the worker cursors a moment to fly over and "write" before executing.
-            thread::sleep(Duration::from_millis(1400));
+            // Give the worker cursors a clear moment to fly over and "write" before executing.
+            thread::sleep(Duration::from_millis(2000));
 
             let output = Command::new("python")
                 .arg(&file_path)

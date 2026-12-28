@@ -1394,16 +1394,16 @@ impl SpiderSim {
             }
         }
 
-        // 6b. Detached coding worker cursors darting over to the editor to "write" code.
+        // 6b. Detached coding worker cursors (bright, larger + silk tether back to body!).
         for (i, w) in self.workers.iter().enumerate() {
             if !w.active {
                 continue;
             }
             self.instances.push(CursorInstance {
                 pos: w.pos,
-                size: 24.0 * self.scale,
+                size: 32.0 * self.scale,
                 angle: w.angle,
-                alpha: 0.96,
+                alpha: 1.0,
                 kind: if i % 2 == 0 { SpriteKind::Fang } else { SpriteKind::Normal },
             });
         }
