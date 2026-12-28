@@ -1,10 +1,11 @@
 # cursor-spider-rs
 
-> A **140 KB** native Rust Windows desktop overlay — a **614-cursor** brutal arachnid swarm with 2-bone IK legs, snapping crimson scythe fangs, 8 pulsing eyes, silk draglines, floating AI/TTS speech bubbles, and a secret visual-only Chaos Mode.
+> A **172 KB** native Rust Windows desktop overlay — a **622-cursor** eldritch arachnid swarm with 3-layer orbital body, double S-curve IK legs, snapping crimson scythe fangs, 8 tracking eyes, silk draglines, IDE/VS Code companion, AI/TTS speech bubble, secret Chaos Mode, and a built-in **MCP server** for AI agents.
 
 ![Rust](https://img.shields.io/badge/Rust-native%20Win32-orange?logo=rust)
-![Size](https://img.shields.io/badge/EXE%20Size-140%20KB-brightgreen)
-![RAM](https://img.shields.io/badge/Private%20RAM-3.7%20MB-blue)
+![Size](https://img.shields.io/badge/EXE%20Size-172%20KB-brightgreen)
+![RAM](https://img.shields.io/badge/Private%20RAM-4.0%20MB-blue)
+![MCP](https://img.shields.io/badge/MCP-7%20tools-purple)
 ![License](https://img.shields.io/badge/License-All%20Rights%20Reserved-red)
 
 ![Cursor Spider RS Hero](docs/hero.jpg)
@@ -23,13 +24,13 @@
 
 ---
 
-## Benchmarks (614 live cursors, 12-core Windows 11)
+## Benchmarks (622 live cursors, 12-core Windows 11)
 
-| Metric | Before (float blitter) | After (zero-copy + 16.16 FP + `build-std`) |
+| Metric | Before (float blitter) | Current (zero-copy + 16.16 FP + `build-std`) |
 |---|---:|---:|
-| **Release `.exe` size** | `172.5 KB` | **`140.0 KB`** *(vs. `33.5 MB` PyInstaller — ~245× smaller)* |
-| **Private RAM** | `11.3 MB` | **`3.7 MB`** *(–67%)* |
-| **CPU (total / 1 core)** | `8.4%` / `100.3%` | **`1.8%` / `21.3%`** *(–79%)* |
+| **Release `.exe` size** | `172.5 KB` | **`172.0 KB`** *(vs. `33.5 MB` PyInstaller — ~200× smaller)* |
+| **Private RAM** | `11.3 MB` | **`4.0 MB`** *(–65%)* |
+| **CPU (total / 1 core)** | `8.4%` / `100.3%` | **`1.7%` / `20.7%`** *(–79%)* |
 
 Built with nightly `-Z build-std=std,panic_abort`, `-Zlocation-detail=none`, `-Zfmt-debug=none`, `-C panic=immediate-abort`, and MSVC `/OPT:REF /OPT:ICF` — zero UPX packing.
 
@@ -59,7 +60,8 @@ Right-click the **Cursor Spider RS** tray icon, or use global hotkeys:
 | `Ctrl + Shift + A` | Cycle AI (`Pet-Hunter` / `Stalker` / `Ambush` / `Autonomous`) |
 | `Ctrl + Shift + H` | Toggle OS Cursor Hijack (OFF by default; releases on sharp mouse tug) |
 | `Ctrl + Shift + M` | Mute / Unmute synthesized chitin-tap footsteps |
-| `Ctrl + Shift + G` | Talk to the spider (AI + Windows TTS + floating speech bubble) |
+| `Ctrl + Shift + G` | Talk to the spider (AI + 4-turn memory + Windows TTS + responsive bubble) |
+| `Ctrl + Shift + E` | AI Python Task (auto-detects VS Code, flies 6 worker cursors, runs real Python) |
 | `Ctrl + Shift + ↑ / ↓` | Resize spider live (`0.40` – `1.45`) |
 
 > **Secret:** Try `Ctrl + Shift + Alt + X` for a 100% visual-only Chaos Mode (blood splatter spray, triple crimson claw gashes, 22-shard cursor shatter, feral speed). Press it again to wipe everything clean.
@@ -72,6 +74,30 @@ Right-click the tray icon:
 - **`AI Settings (API Key / Model)...`** — paste any OpenAI-compatible API key, URL (OpenAI, Gemini OpenAI-compat, Groq, OpenRouter, LM Studio), and model. Saved locally to `%APPDATA%\CursorSpiderRS\config.ini`. Leave the key blank to use local Ollama.
 - **`Download Best Local Model...`** — detects your PC's RAM, recommends the best Ollama model (`qwen2.5:1.5b` / `llama3.2:3b` / `qwen2.5:7b` / `llama3.1:8b`), and pulls it with progress.
 - **Auto-start & auto-detect:** if Ollama is installed, `cursor-spider-rs` starts `ollama serve` automatically and uses the first installed model.
+
+---
+
+## MCP Server for AI Agents (`mcp/server.py`)
+
+`cursor-spider-rs` ships with a **zero-dependency stdio MCP server** so any MCP-compatible AI agent (Antigravity, Cursor, Claude, etc.) can inspect, launch, chat with, run Python through, and safely evolve the spider.
+
+| Tool | Purpose |
+|---|---|
+| `spider_status` | Binary size, SHA-256, running PID, live RAM, config & budgets |
+| `spider_launch` / `spider_stop` | Start or stop `CursorSpiderRS.exe` detached |
+| `spider_set_config` | Update `%APPDATA%\CursorSpiderRS\config.ini` |
+| `spider_ask` | Query the connected local Ollama model |
+| `spider_run_python` | Write & run Python in `~/CursorSpiderWorkspace/spider_task.py` (15 s timeout) |
+| `spider_upgrade_guard` | **Upgrade-only regression gate** — blocks changes that fail CI or exceed **`220 KB`** / **`12 MB`** private RAM |
+
+Verified via JSON-RPC 2.0 smoke test (`initialize`, `tools/list`, `spider_status`, and `spider_upgrade_guard` allowing the current `172.0 KB` green-CI build while blocking a simulated `976 KB` regression). See [mcp/README.md](mcp/README.md) for setup:
+
+```json
+"cursor-spider": {
+  "command": "python",
+  "args": ["<path-to-repo>/mcp/server.py"]
+}
+```
 
 ---
 
