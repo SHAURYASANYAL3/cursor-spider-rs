@@ -188,6 +188,16 @@ struct StrayCursor {
     size: f32,
 }
 
+/// Detached cursor workers that fly out from the spider's body to "type" in VS Code during coding/execution.
+#[derive(Clone, Copy, Debug)]
+struct WorkerCursor {
+    pos: Vec2,
+    vel: Vec2,
+    angle: f32,
+    phase: f32,
+    active: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Leg {
     idx: usize,
@@ -273,6 +283,7 @@ pub struct SpiderSim {
 
     body_seeds: Vec<BodySeed>,
     strays: [StrayCursor; 14],
+    workers: [WorkerCursor; 6],
     legs: [Leg; 8],
 
     pub instances: Vec<CursorInstance>,
@@ -454,6 +465,13 @@ impl SpiderSim {
             mouse_vel_smooth: Vec2::new(0.0, 0.0),
             body_seeds,
             strays,
+            workers: [WorkerCursor {
+                pos: start,
+                vel: Vec2::new(0.0, 0.0),
+                angle: 0.0,
+                phase: 0.0,
+                active: false,
+            }; 6],
             legs,
             instances: Vec::with_capacity(640),
             shadows: Vec::with_capacity(96),
@@ -946,6 +964,46 @@ impl SpiderSim {
             self.gashes.retain(|g| g.life > 0.0);
         }
 
+        // Update detached coding worker cursors (fly to editor & scribble when Running).
+        let working = self.ide_state == IdeState::Running;
+        let work_target = self
+            .perch_target
+            .unwrap_or_else(|| self.pos.add(Vec2::new(140.0 * self.scale, -80.0 * self.scale)));
+        for (i, w) in self.workers.iter_mut().enumerate() {
+            let phase = self.time * 4.5 + i as f32 * 1.05;
+            w.phase = phase;
+            if working && !w.active {
+                w.active = true;
+                w.pos = self.pos;
+                w.vel = Vec2::new(0.0, 0.0);
+            }
+            if !w.active {
+                continue;
+            }
+            let dest = if working {
+                // Orbit & dart rapidly like tiny cursors writing code across editor lines.
+                Vec2::new(
+                    work_target.x + phase.cos() * (56.0 + (i % 3) as f32 * 22.0) * self.scale,
+                    work_target.y + (phase * 1.7).sin() * 34.0 * self.scale + (i as f32 - 2.5) * 14.0,
+                )
+            } else {
+                // Fly back home and merge into the spider's body.
+                self.pos
+            };
+            let to_d = dest.sub(w.pos);
+            let dist_d = to_d.len();
+            if !working && dist_d < 18.0 * self.scale {
+                w.active = false;
+                continue;
+            }
+            let accel = to_d.mul(16.0).sub(w.vel.mul(6.5));
+            w.vel = w.vel.add(accel.mul(dt));
+            w.pos = w.pos.add(w.vel.mul(dt));
+            if w.vel.len() > 8.0 {
+                w.angle = w.vel.y.atan2(w.vel.x) + PI * 0.5;
+            }
+        }
+
         // Scurrying stray micro-cursors beneath/behind the body.
         for st in &mut self.strays {
             st.ox += (self.time * 2.6 + st.phase).sin() * 18.0 * dt;
@@ -1316,6 +1374,20 @@ impl SpiderSim {
                     kind: SpriteKind::Eye,
                 });
             }
+        }
+
+        // 6b. Detached coding worker cursors darting over to the editor to "write" code.
+        for (i, w) in self.workers.iter().enumerate() {
+            if !w.active {
+                continue;
+            }
+            self.instances.push(CursorInstance {
+                pos: w.pos,
+                size: 24.0 * self.scale,
+                angle: w.angle,
+                alpha: 0.96,
+                kind: if i % 2 == 0 { SpriteKind::Fang } else { SpriteKind::Normal },
+            });
         }
     }
 

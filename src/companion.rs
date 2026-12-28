@@ -175,9 +175,9 @@ impl CompanionManager {
                 return;
             }
 
-            // Explicit user confirmation before executing any code.
+            // Explicit user confirmation before creating/opening/executing any code.
             let confirm_msg = format!(
-                "Run this Python file?\n\nDirectory: {}\nCommand: python spider_task.py\n\nCode:\n{}",
+                "Open in VS Code and run this Python file?\n\nDirectory: {}\nCommand: python spider_task.py\n\nCode:\n{}",
                 workspace.display(),
                 code.chars().take(240).collect::<String>()
             );
@@ -186,7 +186,16 @@ impl CompanionManager {
                 return;
             }
 
-            let _ = tx.send(CompanionEvent::ExecutionStarted("Running spider_task.py...".to_string()));
+            let _ = tx.send(CompanionEvent::ExecutionStarted("Opening VS Code & coding...".to_string()));
+
+            // Launch VS Code on the created file (non-blocking). Falls back gracefully if not installed.
+            let _ = Command::new("cmd")
+                .args(["/C", "code", &file_path.to_string_lossy()])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+
+            // Give the worker cursors a moment to fly over and "write" before executing.
+            thread::sleep(Duration::from_millis(1400));
 
             let output = Command::new("python")
                 .arg(&file_path)
