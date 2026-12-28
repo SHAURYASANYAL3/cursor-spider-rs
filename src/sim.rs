@@ -207,6 +207,16 @@ struct Leg {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdeState {
+    None,
+    IdeIdle,
+    Terminal,
+    Running,
+    Success,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AiState {
     Chase,
     Inspect,
@@ -227,6 +237,9 @@ pub struct SpiderSim {
     pub paused: bool,
     pub chaos: bool,
     pub speaking: bool,
+    pub ide_state: IdeState,
+    pub perch_target: Option<Vec2>,
+    ide_timer: f32,
     pub step_triggered: bool,
     pub shatter_triggered: bool,
     pub bounds: (f32, f32, f32, f32),
@@ -409,6 +422,9 @@ impl SpiderSim {
             paused: false,
             chaos: false,
             speaking: false,
+            ide_state: IdeState::None,
+            perch_target: None,
+            ide_timer: 0.0,
             step_triggered: false,
             shatter_triggered: false,
             bounds,
@@ -540,6 +556,19 @@ impl SpiderSim {
                 life,
                 is_blood,
             });
+        }
+    }
+
+    pub fn set_ide_event(&mut self, state: IdeState, anchor: Option<Vec2>, duration: f32) {
+        self.ide_state = state;
+        self.ide_timer = duration;
+        if let Some(a) = anchor {
+            self.perch_target = Some(a);
+            self.wander_target = a;
+            self.ai_state = AiState::Wander;
+            self.state_timer = 3.5;
+        } else if state == IdeState::None {
+            self.perch_target = None;
         }
     }
 
@@ -767,7 +796,8 @@ impl SpiderSim {
                     des_vel = to_m.norm().mul(-440.0);
                 }
                 AiState::Wander => {
-                    let w = self.wander_target.sub(self.pos);
+                    let goal = self.perch_target.unwrap_or(self.wander_target);
+                    let w = goal.sub(self.pos);
                     let wd = w.len();
                     if wd < 55.0 {
                         self.ai_state = AiState::Pause;
@@ -821,10 +851,24 @@ impl SpiderSim {
             self.heading = self.heading_spring.step(target_h, dt);
         }
 
+        // Decay transient IDE success/error animations back to calm idle.
+        if self.ide_timer > 0.0 {
+            self.ide_timer -= dt;
+            if self.ide_timer <= 0.0 && matches!(self.ide_state, IdeState::Success | IdeState::Error) {
+                self.ide_state = if self.perch_target.is_some() {
+                    IdeState::IdeIdle
+                } else {
+                    IdeState::None
+                };
+            }
+        }
+
         // Update animation pose blender smoothly from current behavior.
         let spd = self.vel.len();
-        let target_pose = if self.chaos {
+        let target_pose = if self.chaos || self.ide_state == IdeState::Error {
             AnimPose::chaos()
+        } else if self.ide_state == IdeState::Running {
+            AnimPose::stalk()
         } else if self.ai_state == AiState::Flee || spd > 250.0 {
             AnimPose::sprint()
         } else if self.mode == AiMode::Ambush && self.ai_state == AiState::Pause {

@@ -2,6 +2,7 @@
 
 mod ai;
 mod anim;
+mod companion;
 mod render;
 mod sim;
 
@@ -12,8 +13,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ai::AiBridge;
+use companion::{CompanionEvent, CompanionManager};
 use render::Renderer;
-use sim::{AiMode, SpiderSim, Theme, Vec2};
+use sim::{AiMode, IdeState, SpiderSim, Theme, Vec2};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -64,6 +66,8 @@ const ID_TALK: usize = 1035;
 const ID_TAUNT: usize = 1036;
 const ID_AI_SETTINGS: usize = 1037;
 const ID_AI_DOWNLOAD: usize = 1038;
+const ID_RUN_PYTHON: usize = 1039;
+const ID_TOGGLE_IDE: usize = 1040;
 const ID_REPLAY: usize = 1033;
 const ID_QUIT: usize = 1099;
 
@@ -181,6 +185,8 @@ unsafe fn show_tray_menu(hwnd: HWND) {
     AppendMenuW(menu, MF_STRING, ID_TAUNT, wide("Speak Taunt (TTS)").as_ptr());
     AppendMenuW(menu, MF_STRING, ID_AI_SETTINGS, wide("AI Settings (API Key / Model)...").as_ptr());
     AppendMenuW(menu, MF_STRING, ID_AI_DOWNLOAD, wide("Download Best Local Model...").as_ptr());
+    AppendMenuW(menu, MF_STRING, ID_RUN_PYTHON, wide("Run Python Task (Safe)...").as_ptr());
+    AppendMenuW(menu, MF_STRING, ID_TOGGLE_IDE, wide("Toggle IDE Companion Mode").as_ptr());
     AppendMenuW(menu, MF_STRING, ID_REPLAY, wide("Replay Assembly (Ctrl+Shift+R)").as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, ID_QUIT, wide("Quit (Ctrl+Shift+Q)").as_ptr());
@@ -529,6 +535,7 @@ fn main() {
         let mut sim = SpiderSim::new(start, bounds);
         let mut renderer = Renderer::new();
         let mut ai = AiBridge::new();
+        let mut companion = CompanionManager::new();
         let mut speech_text: Option<(String, Instant)> = None;
 
         // Pre-synthesize footstep + shatter crunch WAVs in memory (zero external files).
@@ -700,9 +707,52 @@ fn main() {
                 ID_TAUNT => ai.speak_taunt(sim.chaos),
                 ID_AI_SETTINGS => ai.open_settings(),
                 ID_AI_DOWNLOAD => ai.download_best_local_model(),
+                ID_RUN_PYTHON => companion.run_python_task(),
+                ID_TOGGLE_IDE => {
+                    companion.enabled = !companion.enabled;
+                    let note = if companion.enabled {
+                        "IDE Companion ON"
+                    } else {
+                        sim.set_ide_event(IdeState::None, None, 0.0);
+                        "IDE Companion OFF"
+                    };
+                    speech_text = Some((note.to_string(), Instant::now() + Duration::from_secs(3)));
+                }
                 ID_REPLAY => sim.replay_intro(Some(cursor_pos())),
                 ID_QUIT => running = false,
                 _ => {}
+            }
+
+            // Poll event-driven IDE/terminal companion & execution results.
+            for ev in companion.poll() {
+                match ev {
+                    CompanionEvent::IdeFocused { anchor, name } => {
+                        sim.set_ide_event(IdeState::IdeIdle, Some(anchor), 0.0);
+                        speech_text = Some((format!("Watching {name}"), Instant::now() + Duration::from_secs(3)));
+                    }
+                    CompanionEvent::TerminalFocused { anchor, name } => {
+                        sim.set_ide_event(IdeState::Terminal, Some(anchor), 0.0);
+                        speech_text = Some((format!("Curious: {name}"), Instant::now() + Duration::from_secs(3)));
+                    }
+                    CompanionEvent::DesktopFocused => {
+                        sim.set_ide_event(IdeState::None, None, 0.0);
+                    }
+                    CompanionEvent::ExecutionStarted(msg) => {
+                        sim.set_ide_event(IdeState::Running, None, 0.0);
+                        speech_text = Some((msg, Instant::now() + Duration::from_secs(10)));
+                    }
+                    CompanionEvent::ExecutionSucceeded(msg) => {
+                        sim.set_ide_event(IdeState::Success, None, 2.2);
+                        speech_text = Some((msg, Instant::now() + Duration::from_secs(6)));
+                    }
+                    CompanionEvent::ExecutionFailed(msg) => {
+                        sim.set_ide_event(IdeState::Error, None, 2.8);
+                        speech_text = Some((msg, Instant::now() + Duration::from_secs(6)));
+                    }
+                    CompanionEvent::Status(msg) => {
+                        speech_text = Some((msg, Instant::now() + Duration::from_secs(4)));
+                    }
+                }
             }
 
             // Receive finished AI/TTS speech text.
