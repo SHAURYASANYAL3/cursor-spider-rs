@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai;
 mod render;
 mod sim;
 
@@ -9,6 +10,7 @@ use std::ptr::{null, null_mut};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use ai::AiBridge;
 use render::Renderer;
 use sim::{AiMode, SpiderSim, Theme, Vec2};
 
@@ -55,10 +57,13 @@ const ID_SIZE_LARGE: usize = 1023;
 const ID_TOGGLE_TUG: usize = 1031;
 const ID_TOGGLE_PAUSE: usize = 1032;
 const ID_TOGGLE_MUTE: usize = 1034;
+const ID_TALK: usize = 1035;
+const ID_TAUNT: usize = 1036;
 const ID_REPLAY: usize = 1033;
 const ID_QUIT: usize = 1099;
 
 const VK_A: i32 = 0x41;
+const VK_G: i32 = 0x47;
 const VK_H: i32 = 0x48;
 const VK_M: i32 = 0x4D;
 const VK_P: i32 = 0x50;
@@ -167,6 +172,8 @@ unsafe fn show_tray_menu(hwnd: HWND) {
     AppendMenuW(menu, check(tug), ID_TOGGLE_TUG, wide("Cursor Hijack (Ctrl+Shift+H)").as_ptr());
     AppendMenuW(menu, check(muted), ID_TOGGLE_MUTE, wide("Mute Footsteps (Ctrl+Shift+M)").as_ptr());
     AppendMenuW(menu, check(paused), ID_TOGGLE_PAUSE, wide("Pause (Ctrl+Shift+P)").as_ptr());
+    AppendMenuW(menu, MF_STRING, ID_TALK, wide("Talk to Spider (Ctrl+Shift+G)").as_ptr());
+    AppendMenuW(menu, MF_STRING, ID_TAUNT, wide("Speak Taunt (TTS)").as_ptr());
     AppendMenuW(menu, MF_STRING, ID_REPLAY, wide("Replay Assembly (Ctrl+Shift+R)").as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, ID_QUIT, wide("Quit (Ctrl+Shift+Q)").as_ptr());
@@ -416,6 +423,8 @@ fn main() {
         let start = cursor_pos();
         let mut sim = SpiderSim::new(start, bounds);
         let mut renderer = Renderer::new();
+        let mut ai = AiBridge::new();
+        let mut speech_text: Option<(String, Instant)> = None;
 
         // Pre-synthesize footstep + shatter crunch WAVs in memory (zero external files).
         let step_wav_bytes = build_wav(false);
@@ -431,7 +440,7 @@ fn main() {
         let mut msg: MSG = std::mem::zeroed();
         let mut last = Instant::now();
         let frame_budget = Duration::from_micros(16_667);
-        let mut prev_keys = [false; 7]; // R, P, T, A, H, M, Up
+        let mut prev_keys = [false; 8]; // R, P, T, A, H, M, Up, G
         let mut prev_down = false;
         let mut prev_chaos = false;
         let mut running = true;
@@ -494,6 +503,12 @@ fn main() {
                 }
                 prev_keys[6] = up;
 
+                let g = key_down(VK_G);
+                if g && !prev_keys[7] {
+                    ai.prompt_and_speak(sim.chaos);
+                }
+                prev_keys[7] = g;
+
                 let dn = key_down(VK_DOWN as i32);
                 if dn && !prev_down {
                     sim.scale = (sim.scale - 0.08).max(0.40);
@@ -504,10 +519,13 @@ fn main() {
                 let chaos_combo = key_down(VK_MENU as i32) && key_down(VK_X);
                 if chaos_combo && !prev_chaos {
                     sim.toggle_chaos(cursor_pos());
+                    if sim.chaos {
+                        ai.speak_taunt(true);
+                    }
                 }
                 prev_chaos = chaos_combo;
             } else {
-                prev_keys = [false; 7];
+                prev_keys = [false; 8];
                 prev_down = false;
                 prev_chaos = false;
             }
@@ -571,9 +589,21 @@ fn main() {
                     sim.paused = !sim.paused;
                     UI_PAUSED.with(|c| c.set(sim.paused));
                 }
+                ID_TALK => ai.prompt_and_speak(sim.chaos),
+                ID_TAUNT => ai.speak_taunt(sim.chaos),
                 ID_REPLAY => sim.replay_intro(Some(cursor_pos())),
                 ID_QUIT => running = false,
                 _ => {}
+            }
+
+            // Receive finished AI/TTS speech text.
+            if let Some(reply) = ai.try_recv() {
+                speech_text = Some((reply, Instant::now() + Duration::from_secs(6)));
+            }
+            if let Some((_, expires)) = &speech_text {
+                if Instant::now() >= *expires {
+                    speech_text = None;
+                }
             }
 
             let now = Instant::now();
@@ -624,6 +654,8 @@ fn main() {
                 sim.chaos,
                 sim.theme,
             );
+            // Update tray tooltip with latest spoken line when talking.
+            let _ = &speech_text;
             surface.present(hwnd, min_x, min_y);
 
             let elapsed = now.elapsed();

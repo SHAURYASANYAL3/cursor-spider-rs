@@ -28,7 +28,16 @@ Right-click the **cursor-spider-rs** tray icon, or use global hotkeys:
 | `Ctrl + Shift + A` | Cycle AI (`Pet-Hunter` / `Stalker` / `Ambush` / `Autonomous`) |
 | `Ctrl + Shift + H` | Toggle OS Cursor Hijack (OFF by default; releases on sharp mouse tug) |
 | `Ctrl + Shift + M` | Mute / Unmute subtle Windows click footsteps |
+| `Ctrl + Shift + G` | Talk to the spider (AI + Windows TTS voice) |
 | `Ctrl + Shift + ↑ / ↓` | Resize spider live |
+
+## AI Voice / TTS (`src/ai.rs`)
+Press `Ctrl + Shift + G` (or right-click tray → **Talk to Spider**) to type a message:
+- **OpenAI-compatible API** (optional): set `SPIDER_AI_KEY` (and optional `SPIDER_AI_URL`, `SPIDER_AI_MODEL`) in your environment. Works with OpenAI, Gemini OpenAI-compat, Groq, OpenRouter, LM Studio, etc.
+- **Local Ollama** (default when running): `http://127.0.0.1:11434/api/generate` (model: `llama3.2` or `SPIDER_OLLAMA_MODEL`).
+- **Offline fallback**: speaks built-in creepy lines via Windows `System.Speech` TTS so voice always works immediately.
+
+Enabling Chaos Mode (`Ctrl + Shift + Alt + X`) also triggers a spoken taunt in a slower, deeper voice.
 
 ## Modes
 - **Pet-Hunter** — Natural mix: stalks cursor, orbits/inspects, startles on fast flicks, patrols edges
