@@ -586,7 +586,18 @@ fn main() {
             surface.resize_if_needed(w, h);
             let dw = surface.width;
             let dh = surface.height;
-            renderer.render_into(surface.bits_mut(), dw, dh, min_x, min_y, &sim.instances, &sim.shadows, sim.theme);
+            renderer.render_into(
+                surface.bits_mut(),
+                dw,
+                dh,
+                min_x,
+                min_y,
+                &sim.instances,
+                &sim.shadows,
+                &sim.ghosts,
+                sim.silk,
+                sim.theme,
+            );
             surface.present(hwnd, min_x, min_y);
 
             let elapsed = now.elapsed();

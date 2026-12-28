@@ -125,6 +125,20 @@ pub struct ShadowBlob {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub struct SilkLine {
+    pub a: Vec2,
+    pub b: Vec2,
+    pub alpha: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct GhostPulse {
+    pub pos: Vec2,
+    pub radius: f32,
+    pub alpha: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
 struct BodySeed {
     lx: f32,
     ly: f32,
@@ -203,6 +217,8 @@ pub struct SpiderSim {
 
     pub instances: Vec<CursorInstance>,
     pub shadows: Vec<ShadowBlob>,
+    pub silk: Option<SilkLine>,
+    pub ghosts: Vec<GhostPulse>,
 }
 
 const INTRO_DURATION: f32 = 2.0;
@@ -349,11 +365,13 @@ impl SpiderSim {
             body_seeds,
             strays,
             legs,
-            instances: Vec::with_capacity(520),
+            instances: Vec::with_capacity(640),
             shadows: Vec::with_capacity(96),
+            silk: None,
+            ghosts: Vec::with_capacity(6),
         };
         sim.snap_legs();
-        sim.build_batch();
+        sim.build_batch(start);
         sim
     }
 
@@ -448,7 +466,7 @@ impl SpiderSim {
                 self.assembling = false;
             }
             self.snap_legs();
-            self.build_batch();
+            self.build_batch(mouse);
             return None;
         }
 
@@ -640,7 +658,7 @@ impl SpiderSim {
             }
         }
 
-        self.build_batch();
+        self.build_batch(mouse);
         forced_cursor
     }
 
@@ -692,9 +710,32 @@ impl SpiderSim {
         }
     }
 
-    fn build_batch(&mut self) {
+    fn build_batch(&mut self, mouse: Vec2) {
         self.instances.clear();
         self.shadows.clear();
+        self.ghosts.clear();
+        self.silk = None;
+
+        let spd = self.vel.len();
+        // Sprint afterimage trail when lunging (Ambush) or fleeing.
+        if spd > 240.0 && !self.assembling {
+            let dir = self.vel.norm();
+            for k in 1..=3 {
+                let back = dir.mul(-(k as f32) * 26.0 * self.scale);
+                self.ghosts.push(GhostPulse {
+                    pos: self.pos.add(back),
+                    radius: (62.0 - k as f32 * 8.0) * self.scale,
+                    alpha: (0.28 - k as f32 * 0.07) * ((spd - 240.0) / 260.0).clamp(0.2, 1.0),
+                });
+            }
+        }
+
+        // Eerie silk dragline shot toward the cursor during grabs or close stalking.
+        if !self.assembling && (self.grabbing || (self.mode != AiMode::Autonomous && mouse.sub(self.pos).len() < 260.0 * self.scale && matches!(self.ai_state, AiState::Chase | AiState::Inspect))) {
+            let fang = self.local_to_world(Vec2::new(0.0, -96.0));
+            let a = if self.grabbing { 0.88 } else { 0.36 };
+            self.silk = Some(SilkLine { a: fang, b: mouse, alpha: a });
+        }
 
         let asm_body = if self.assembling {
             smootherstep(self.assemble_t / 0.95)
@@ -907,6 +948,18 @@ impl SpiderSim {
             min_y = min_y.min(s.pos.y - s.ry);
             max_x = max_x.max(s.pos.x + s.rx);
             max_y = max_y.max(s.pos.y + s.ry);
+        }
+        for g in &self.ghosts {
+            min_x = min_x.min(g.pos.x - g.radius);
+            min_y = min_y.min(g.pos.y - g.radius);
+            max_x = max_x.max(g.pos.x + g.radius);
+            max_y = max_y.max(g.pos.y + g.radius);
+        }
+        if let Some(silk) = self.silk {
+            min_x = min_x.min(silk.a.x).min(silk.b.x);
+            min_y = min_y.min(silk.a.y).min(silk.b.y);
+            max_x = max_x.max(silk.a.x).max(silk.b.x);
+            max_y = max_y.max(silk.a.y).max(silk.b.y);
         }
         (
             min_x.floor() as i32 - pad,

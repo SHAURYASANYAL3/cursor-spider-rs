@@ -1,4 +1,4 @@
-use crate::sim::{CursorInstance, ShadowBlob, SpriteKind, Theme};
+use crate::sim::{CursorInstance, GhostPulse, ShadowBlob, SilkLine, SpriteKind, Theme};
 
 const SPRITE_SZ: usize = 56;
 
@@ -87,6 +87,8 @@ impl Renderer {
         origin_y: i32,
         instances: &[CursorInstance],
         shadows: &[ShadowBlob],
+        ghosts: &[GhostPulse],
+        silk: Option<SilkLine>,
         theme: Theme,
     ) {
         self.atlas.ensure_theme(theme);
@@ -94,13 +96,26 @@ impl Renderer {
         let buf = &mut pixels[..used];
         buf.fill(0);
 
-        // Pass 1: soft dark drop shadows (+ eerie underglow on Crimson Glitch / Matrix Green).
+        // Pass 1: sprint afterimage ghosts + soft dark drop shadows.
         let glow_rgb: Option<(u8, u8, u8)> = match theme {
             Theme::CrimsonGlitch => Some((155, 6, 14)),
             Theme::MatrixGreen => Some((0, 120, 42)),
             Theme::DarkInverted => Some((40, 44, 60)),
             Theme::Win7White => None,
         };
+        for g in ghosts {
+            draw_ellipse_shadow(
+                buf,
+                width,
+                height,
+                g.pos.x - origin_x as f32,
+                g.pos.y - origin_y as f32,
+                g.radius,
+                g.radius * 1.18,
+                g.alpha,
+                glow_rgb,
+            );
+        }
         for (idx, s) in shadows.iter().enumerate() {
             let tint = if idx == 0 { glow_rgb } else { None };
             draw_ellipse_shadow(
@@ -113,6 +128,27 @@ impl Renderer {
                 s.ry,
                 s.alpha,
                 tint,
+            );
+        }
+
+        // Pass 1.5: silk dragline connecting fangs to the cursor when stalking/grabbing.
+        if let Some(line) = silk {
+            let silk_rgb = match theme {
+                Theme::CrimsonGlitch => (240, 48, 60),
+                Theme::MatrixGreen => (60, 255, 130),
+                Theme::DarkInverted => (220, 232, 255),
+                Theme::Win7White => (245, 245, 252),
+            };
+            draw_silk_line(
+                buf,
+                width,
+                height,
+                line.a.x - origin_x as f32,
+                line.a.y - origin_y as f32,
+                line.b.x - origin_x as f32,
+                line.b.y - origin_y as f32,
+                silk_rgb,
+                line.alpha,
             );
         }
 
@@ -339,6 +375,48 @@ fn blit_sprite_fp(
         }
         row_u = row_u.wrapping_add(du_dy);
         row_v = row_v.wrapping_add(dv_dy);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_silk_line(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    rgb: (u8, u8, u8),
+    alpha: f32,
+) {
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let steps = dx.abs().max(dy.abs()).ceil() as usize;
+    if steps == 0 || steps > 2000 {
+        return;
+    }
+    let sa = (alpha.clamp(0.0, 1.0) * 255.0) as u32;
+    let inv = 255 - sa;
+    let (r, g, b) = (rgb.0 as u32, rgb.1 as u32, rgb.2 as u32);
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let px = (x0 + dx * t) as i32;
+        let py = (y0 + dy * t) as i32;
+        for (ox, oy) in [(0, 0), (1, 0), (0, 1)] {
+            let x = px + ox;
+            let y = py + oy;
+            if x >= 0 && y >= 0 && (x as usize) < width && (y as usize) < height {
+                let idx = (y as usize * width + x as usize) * 4;
+                let a = if ox == 0 && oy == 0 { sa } else { sa / 3 };
+                let ia = 255 - a;
+                let _ = inv;
+                pixels[idx] = ((b * a + pixels[idx] as u32 * ia) >> 8) as u8;
+                pixels[idx + 1] = ((g * a + pixels[idx + 1] as u32 * ia) >> 8) as u8;
+                pixels[idx + 2] = ((r * a + pixels[idx + 2] as u32 * ia) >> 8) as u8;
+                pixels[idx + 3] = (a + ((pixels[idx + 3] as u32 * ia) >> 8)).min(255) as u8;
+            }
+        }
     }
 }
 
