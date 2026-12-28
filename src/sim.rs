@@ -139,6 +139,24 @@ pub struct GhostPulse {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub struct BloodStain {
+    pub pos: Vec2,
+    pub radius: f32,
+    pub drip_len: f32,
+    pub alpha: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CursorShard {
+    pub pos: Vec2,
+    pub vel: Vec2,
+    pub angle: f32,
+    pub spin: f32,
+    pub size: f32,
+    pub life: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
 struct BodySeed {
     lx: f32,
     ly: f32,
@@ -194,10 +212,12 @@ pub struct SpiderSim {
     pub scale: f32,
     pub cursor_tug: bool,
     pub paused: bool,
+    pub chaos: bool,
     pub step_triggered: bool,
     pub bounds: (f32, f32, f32, f32),
 
     time: f32,
+    chaos_timer: f32,
     assembling: bool,
     assemble_t: f32,
     ai_state: AiState,
@@ -219,6 +239,8 @@ pub struct SpiderSim {
     pub shadows: Vec<ShadowBlob>,
     pub silk: Option<SilkLine>,
     pub ghosts: Vec<GhostPulse>,
+    pub stains: Vec<BloodStain>,
+    pub shards: Vec<CursorShard>,
 }
 
 const INTRO_DURATION: f32 = 2.0;
@@ -347,9 +369,11 @@ impl SpiderSim {
             scale: 0.78,
             cursor_tug: false,
             paused: false,
+            chaos: false,
             step_triggered: false,
             bounds,
             time: 0.0,
+            chaos_timer: 0.0,
             assembling: true,
             assemble_t: 0.0,
             ai_state: AiState::Wander,
@@ -369,10 +393,56 @@ impl SpiderSim {
             shadows: Vec::with_capacity(96),
             silk: None,
             ghosts: Vec::with_capacity(6),
+            stains: Vec::with_capacity(48),
+            shards: Vec::with_capacity(64),
         };
         sim.snap_legs();
         sim.build_batch(start);
         sim
+    }
+
+    pub fn toggle_chaos(&mut self, mouse: Vec2) {
+        self.chaos = !self.chaos;
+        self.chaos_timer = 0.0;
+        if self.chaos {
+            self.shatter_cursor(mouse);
+            self.spawn_stain(mouse);
+        } else {
+            self.stains.clear();
+            self.shards.clear();
+        }
+    }
+
+    fn spawn_stain(&mut self, pos: Vec2) {
+        if self.stains.len() >= 48 {
+            self.stains.remove(0);
+        }
+        let radius = lerp(12.0, 34.0, self.next_rand());
+        let drip_len = lerp(16.0, 72.0, self.next_rand());
+        self.stains.push(BloodStain {
+            pos,
+            radius,
+            drip_len,
+            alpha: lerp(0.55, 0.88, self.next_rand()),
+        });
+    }
+
+    fn shatter_cursor(&mut self, origin: Vec2) {
+        for _ in 0..14 {
+            let ang = self.next_rand() * TAU;
+            let spd = lerp(160.0, 480.0, self.next_rand());
+            if self.shards.len() >= 72 {
+                self.shards.remove(0);
+            }
+            self.shards.push(CursorShard {
+                pos: origin,
+                vel: Vec2::new(ang.cos() * spd, ang.sin() * spd - 90.0),
+                angle: self.next_rand() * TAU,
+                spin: lerp(-14.0, 14.0, self.next_rand()),
+                size: lerp(12.0, 24.0, self.next_rand()),
+                life: lerp(0.8, 1.5, self.next_rand()),
+            });
+        }
     }
 
     pub fn replay_intro(&mut self, near: Option<Vec2>) {
@@ -562,9 +632,9 @@ impl SpiderSim {
             let mut des_vel = Vec2::new(0.0, 0.0);
             match self.ai_state {
                 AiState::Chase => {
-                    let stop_r = if self.mode == AiMode::Ambush { 78.0 } else { 128.0 } * self.scale;
+                    let stop_r = if self.mode == AiMode::Ambush || self.chaos { 78.0 } else { 128.0 } * self.scale;
                     if dist_m > stop_r {
-                        let top = if self.mode == AiMode::Ambush { 520.0 } else { 360.0 };
+                        let top = if self.chaos { 640.0 } else if self.mode == AiMode::Ambush { 520.0 } else { 360.0 };
                         let spd = lerp(130.0, top, ((dist_m - stop_r) / 340.0).clamp(0.0, 1.0));
                         des_vel = to_m.norm().mul(spd);
                     } else if self.cursor_tug && self.grab_cooldown <= 0.0 {
@@ -646,6 +716,32 @@ impl SpiderSim {
         }
 
         self.update_gait(dt);
+
+        // Secret visual-only Chaos Mode: blood stains, cursor shattering, feral speed.
+        if self.chaos {
+            self.chaos_timer -= dt;
+            if self.chaos_timer <= 0.0 {
+                self.chaos_timer = lerp(0.28, 0.65, self.next_rand());
+                let rx = self.pos.x + lerp(-120.0, 120.0, self.next_rand());
+                let ry = self.pos.y + lerp(-120.0, 120.0, self.next_rand());
+                self.spawn_stain(Vec2::new(rx, ry));
+                if self.next_rand() < 0.48 {
+                    self.shatter_cursor(mouse);
+                    self.spawn_stain(mouse);
+                }
+            }
+            for st in &mut self.stains {
+                st.alpha = (st.alpha - dt * 0.045).max(0.0);
+            }
+            self.stains.retain(|st| st.alpha > 0.04);
+            for sh in &mut self.shards {
+                sh.vel.y += 620.0 * dt;
+                sh.pos = sh.pos.add(sh.vel.mul(dt));
+                sh.angle += sh.spin * dt;
+                sh.life -= dt;
+            }
+            self.shards.retain(|sh| sh.life > 0.0);
+        }
 
         // Scurrying stray micro-cursors beneath/behind the body.
         for st in &mut self.strays {
@@ -960,6 +1056,20 @@ impl SpiderSim {
             min_y = min_y.min(silk.a.y).min(silk.b.y);
             max_x = max_x.max(silk.a.x).max(silk.b.x);
             max_y = max_y.max(silk.a.y).max(silk.b.y);
+        }
+        if self.chaos {
+            for st in &self.stains {
+                min_x = min_x.min(st.pos.x - st.radius);
+                min_y = min_y.min(st.pos.y - st.radius);
+                max_x = max_x.max(st.pos.x + st.radius);
+                max_y = max_y.max(st.pos.y + st.radius + st.drip_len);
+            }
+            for sh in &self.shards {
+                min_x = min_x.min(sh.pos.x - sh.size);
+                min_y = min_y.min(sh.pos.y - sh.size);
+                max_x = max_x.max(sh.pos.x + sh.size);
+                max_y = max_y.max(sh.pos.y + sh.size);
+            }
         }
         (
             min_x.floor() as i32 - pad,

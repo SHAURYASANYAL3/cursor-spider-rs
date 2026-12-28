@@ -1,4 +1,4 @@
-use crate::sim::{CursorInstance, GhostPulse, ShadowBlob, SilkLine, SpriteKind, Theme};
+use crate::sim::{BloodStain, CursorInstance, CursorShard, GhostPulse, ShadowBlob, SilkLine, SpriteKind, Theme};
 
 const SPRITE_SZ: usize = 56;
 
@@ -88,16 +88,30 @@ impl Renderer {
         instances: &[CursorInstance],
         shadows: &[ShadowBlob],
         ghosts: &[GhostPulse],
+        stains: &[BloodStain],
+        shards: &[CursorShard],
         silk: Option<SilkLine>,
+        chaos: bool,
         theme: Theme,
     ) {
-        self.atlas.ensure_theme(theme);
+        let active_theme = if chaos { Theme::CrimsonGlitch } else { theme };
+        self.atlas.ensure_theme(active_theme);
         let used = width * height * 4;
         let buf = &mut pixels[..used];
         buf.fill(0);
 
+        // Pass 0 (chaos mode only): blood stains + drip streaks underneath the spider.
+        for st in stains {
+            let sx = st.pos.x - origin_x as f32;
+            let sy = st.pos.y - origin_y as f32;
+            draw_ellipse_shadow(buf, width, height, sx, sy, st.radius, st.radius * 0.88, st.alpha, Some((135, 6, 14)));
+            draw_ellipse_shadow(buf, width, height, sx + st.radius * 0.25, sy - st.radius * 0.35, st.radius * 0.45, st.radius * 0.42, st.alpha * 0.9, Some((185, 10, 20)));
+            // Downward blood drip streak.
+            draw_ellipse_shadow(buf, width, height, sx, sy + st.drip_len * 0.5, (st.radius * 0.18).max(2.5), st.drip_len * 0.55, st.alpha * 0.82, Some((115, 4, 10)));
+        }
+
         // Pass 1: sprint afterimage ghosts + soft dark drop shadows.
-        let glow_rgb: Option<(u8, u8, u8)> = match theme {
+        let glow_rgb: Option<(u8, u8, u8)> = match active_theme {
             Theme::CrimsonGlitch => Some((155, 6, 14)),
             Theme::MatrixGreen => Some((0, 120, 42)),
             Theme::DarkInverted => Some((40, 44, 60)),
@@ -133,7 +147,7 @@ impl Renderer {
 
         // Pass 1.5: silk dragline connecting fangs to the cursor when stalking/grabbing.
         if let Some(line) = silk {
-            let silk_rgb = match theme {
+            let silk_rgb = match active_theme {
                 Theme::CrimsonGlitch => (240, 48, 60),
                 Theme::MatrixGreen => (60, 255, 130),
                 Theme::DarkInverted => (220, 232, 255),
@@ -153,7 +167,7 @@ impl Renderer {
         }
 
         // Pass 2: 614 crisp rotated Windows arrow cursors + pulsing eyes.
-        let eye_rgb = match theme {
+        let eye_rgb = match active_theme {
             Theme::CrimsonGlitch => (255, 24, 34),
             Theme::Win7White => (220, 36, 36),
             Theme::DarkInverted => (210, 235, 255),
@@ -191,9 +205,25 @@ impl Renderer {
                     );
                 }
                 SpriteKind::Eye => {
-                    draw_glow_eye(buf, width, height, cx, cy, c.size * 0.5, eye_rgb, c.alpha);
+                    let eye_r = if chaos { c.size * 0.68 } else { c.size * 0.5 };
+                    draw_glow_eye(buf, width, height, cx, cy, eye_r, eye_rgb, c.alpha);
                 }
             }
+        }
+
+        // Pass 3 (chaos mode): flying shattered cursor shards tumbling outward.
+        for sh in shards {
+            blit_sprite_fp(
+                buf,
+                width,
+                height,
+                &self.atlas.fang,
+                sh.pos.x - origin_x as f32,
+                sh.pos.y - origin_y as f32,
+                sh.size,
+                sh.angle,
+                sh.life.clamp(0.0, 1.0),
+            );
         }
     }
 }
@@ -397,7 +427,6 @@ fn draw_silk_line(
         return;
     }
     let sa = (alpha.clamp(0.0, 1.0) * 255.0) as u32;
-    let inv = 255 - sa;
     let (r, g, b) = (rgb.0 as u32, rgb.1 as u32, rgb.2 as u32);
     for i in 0..=steps {
         let t = i as f32 / steps as f32;
@@ -410,7 +439,6 @@ fn draw_silk_line(
                 let idx = (y as usize * width + x as usize) * 4;
                 let a = if ox == 0 && oy == 0 { sa } else { sa / 3 };
                 let ia = 255 - a;
-                let _ = inv;
                 pixels[idx] = ((b * a + pixels[idx] as u32 * ia) >> 8) as u8;
                 pixels[idx + 1] = ((g * a + pixels[idx + 1] as u32 * ia) >> 8) as u8;
                 pixels[idx + 2] = ((r * a + pixels[idx + 2] as u32 * ia) >> 8) as u8;

@@ -23,7 +23,7 @@ use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CONTROL, VK_DOWN, VK_SHIFT, VK_UP,
+    GetAsyncKeyState, VK_CONTROL, VK_DOWN, VK_MENU, VK_SHIFT, VK_UP,
 };
 use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
@@ -65,6 +65,7 @@ const VK_P: i32 = 0x50;
 const VK_Q: i32 = 0x51;
 const VK_R: i32 = 0x52;
 const VK_T: i32 = 0x54;
+const VK_X: i32 = 0x58;
 
 const SND_ASYNC: u32 = 0x0001;
 const SND_NODEFAULT: u32 = 0x0002;
@@ -425,8 +426,9 @@ fn main() {
         let mut msg: MSG = std::mem::zeroed();
         let mut last = Instant::now();
         let frame_budget = Duration::from_micros(16_667);
-        let mut prev_keys = [false; 7]; // R, P, T, A, H, M, Up/Down
+        let mut prev_keys = [false; 7]; // R, P, T, A, H, M, Up
         let mut prev_down = false;
+        let mut prev_chaos = false;
         let mut running = true;
 
         while running {
@@ -492,9 +494,17 @@ fn main() {
                     sim.scale = (sim.scale - 0.08).max(0.40);
                 }
                 prev_down = dn;
+
+                // Secret visual-only Chaos Mode toggle: Ctrl + Shift + Alt + X
+                let chaos_combo = key_down(VK_MENU as i32) && key_down(VK_X);
+                if chaos_combo && !prev_chaos {
+                    sim.toggle_chaos(cursor_pos());
+                }
+                prev_chaos = chaos_combo;
             } else {
                 prev_keys = [false; 7];
                 prev_down = false;
+                prev_chaos = false;
             }
 
             // Drain tray menu selection.
@@ -595,7 +605,10 @@ fn main() {
                 &sim.instances,
                 &sim.shadows,
                 &sim.ghosts,
+                &sim.stains,
+                &sim.shards,
                 sim.silk,
+                sim.chaos,
                 sim.theme,
             );
             surface.present(hwnd, min_x, min_y);
