@@ -5,7 +5,7 @@ A **172 KB** native Rust Windows desktop overlay: a **614-cursor** brutal arachn
 ## Benchmarks (614 live cursors, 12-core Windows 11)
 | Metric | Before (float blitter) | After (zero-copy + 16.16 FP) |
 |---|---:|---:|
-| **Release `.exe` size** | `172.5 KB` | **`172.0 KB`** *(vs. `33.5 MB` PyInstaller)* |
+| **Release `.exe` size** | `172.5 KB` | **`140.0 KB`** *(vs. `33.5 MB` PyInstaller)* |
 | **Private RAM** | `11.3 MB` | **`3.7 MB`** *(–67%)* |
 | **CPU (total / 1 core)** | `8.4%` / `100.3%` | **`1.8%` / `21.3%`** *(–79%)* |
 
@@ -56,4 +56,4 @@ cargo build --release
 ```
 
 ## License
-MIT
+All Rights Reserved — see [LICENSE](LICENSE). Viewing, issues, and pull requests are welcome; copying or redistribution requires written permission.

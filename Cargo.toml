@@ -3,7 +3,7 @@ name = "cursor-spider-rs"
 version = "0.1.0"
 edition = "2021"
 description = "Lightweight native Windows desktop overlay: a procedural 8-leg cursor spider"
-license = "MIT"
+license-file = "LICENSE"
 
 [dependencies]
 windows-sys = { version = "0.59", features = [
