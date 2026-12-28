@@ -14,11 +14,13 @@ use ai::AiBridge;
 use render::Renderer;
 use sim::{AiMode, SpiderSim, Theme, Vec2};
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
-    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
-    HBITMAP, HDC, HGDIOBJ,
+    CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen, CreateSolidBrush, DeleteDC,
+    DeleteObject, DrawTextW, GetDC, ReleaseDC, RoundRect, SelectObject, SetBkMode, SetTextColor,
+    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
+    DIB_RGB_COLORS, DT_CENTER, DT_VCENTER, DT_WORDBREAK, HBITMAP, HDC, HGDIOBJ, PS_SOLID,
+    TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{
@@ -242,6 +244,81 @@ impl DibSurface {
 
     unsafe fn bits_mut(&mut self) -> &mut [u8] {
         std::slice::from_raw_parts_mut(self.bits, self.width * self.height * 4)
+    }
+
+    /// Draw a crisp dark-crimson floating speech bubble above the spider using GDI.
+    unsafe fn draw_speech_bubble(&mut self, text: &str, cx: i32, top_y: i32, chaos: bool) {
+        let bw = 280i32.min(self.width as i32 - 16);
+        let bh = 54i32;
+        if bw < 80 || self.height < 120 {
+            return;
+        }
+        let x0 = (cx - bw / 2).clamp(8, self.width as i32 - bw - 8);
+        let y0 = (top_y - bh - 10).clamp(8, self.height as i32 - bh - 8);
+        let x1 = x0 + bw;
+        let y1 = y0 + bh;
+
+        let border_col = if chaos { 0x0024_18EE } else { 0x0050_50E8 }; // BGR crimson
+        let bg_col = 0x0010_0C14; // dark obsidian BGR
+        let text_col = if chaos { 0x00CC_CCFF } else { 0x00F6_F6FF };
+
+        let pen = CreatePen(PS_SOLID as i32, 2, border_col);
+        let brush = CreateSolidBrush(bg_col);
+        let old_pen = SelectObject(self.mem_dc, pen as HGDIOBJ);
+        let old_brush = SelectObject(self.mem_dc, brush as HGDIOBJ);
+        RoundRect(self.mem_dc, x0, y0, x1, y1, 14, 14);
+        SelectObject(self.mem_dc, old_pen);
+        SelectObject(self.mem_dc, old_brush);
+        DeleteObject(pen as HGDIOBJ);
+        DeleteObject(brush as HGDIOBJ);
+
+        let font = CreateFontW(
+            -15,
+            0,
+            0,
+            0,
+            700,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            wide("Segoe UI").as_ptr(),
+        );
+        let old_font = SelectObject(self.mem_dc, font as HGDIOBJ);
+        SetBkMode(self.mem_dc, TRANSPARENT as i32);
+        SetTextColor(self.mem_dc, text_col);
+        let mut rect = RECT {
+            left: x0 + 8,
+            top: y0 + 4,
+            right: x1 - 8,
+            bottom: y1 - 4,
+        };
+        let mut wtext = wide(text);
+        DrawTextW(
+            self.mem_dc,
+            wtext.as_mut_ptr(),
+            (wtext.len().saturating_sub(1)) as i32,
+            &mut rect,
+            DT_CENTER | DT_VCENTER | DT_WORDBREAK,
+        );
+        SelectObject(self.mem_dc, old_font);
+        DeleteObject(font as HGDIOBJ);
+
+        // GDI zeroes alpha bytes on 32-bit DIBs — force opaque alpha inside the bubble rect.
+        let stride = self.width * 4;
+        let bits = self.bits_mut();
+        for y in y0.max(0) as usize..y1.min(self.height as i32) as usize {
+            for x in x0.max(0) as usize..x1.min(self.width as i32) as usize {
+                let idx = y * stride + x * 4;
+                if bits[idx] != 0 || bits[idx + 1] != 0 || bits[idx + 2] != 0 {
+                    bits[idx + 3] = 255;
+                }
+            }
+        }
     }
 
     unsafe fn present(&self, hwnd: HWND, win_x: i32, win_y: i32) {
@@ -654,8 +731,12 @@ fn main() {
                 sim.chaos,
                 sim.theme,
             );
-            // Update tray tooltip with latest spoken line when talking.
-            let _ = &speech_text;
+            sim.speaking = speech_text.is_some();
+            if let Some((ref line, _)) = speech_text {
+                let sx = (sim.pos.x as i32) - min_x;
+                let sy = (sim.pos.y as i32 - (92.0 * sim.scale) as i32) - min_y;
+                surface.draw_speech_bubble(line, sx, sy, sim.chaos);
+            }
             surface.present(hwnd, min_x, min_y);
 
             let elapsed = now.elapsed();

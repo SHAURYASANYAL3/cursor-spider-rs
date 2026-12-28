@@ -222,6 +222,7 @@ pub struct SpiderSim {
     pub cursor_tug: bool,
     pub paused: bool,
     pub chaos: bool,
+    pub speaking: bool,
     pub step_triggered: bool,
     pub shatter_triggered: bool,
     pub bounds: (f32, f32, f32, f32),
@@ -381,6 +382,7 @@ impl SpiderSim {
             cursor_tug: false,
             paused: false,
             chaos: false,
+            speaking: false,
             step_triggered: false,
             shatter_triggered: false,
             bounds,
@@ -1005,14 +1007,17 @@ impl SpiderSim {
             }
         }
 
-        // 3. Long curved scythe fang mandibles (chelicerae) snapping menacingly.
+        // 3. Long curved scythe fang mandibles (chelicerae) snapping menacingly (and talking!).
         if asm_body > 0.35 {
-            let aggro = if matches!(self.ai_state, AiState::Chase | AiState::Inspect) {
+            let aggro = if self.chaos || self.speaking {
+                1.35
+            } else if matches!(self.ai_state, AiState::Chase | AiState::Inspect) {
                 1.0
             } else {
                 0.45
             };
-            let snap = ((self.time * 5.8).sin() * 0.5 + 0.5) * 0.36 * aggro;
+            let snap_rate = if self.speaking { 16.0 } else if self.chaos { 11.0 } else { 5.8 };
+            let snap = ((self.time * snap_rate).sin() * 0.5 + 0.5) * 0.38 * aggro;
             for side in [-1.0f32, 1.0f32] {
                 for j in 0..8 {
                     let u = j as f32 / 7.0;
