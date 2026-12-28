@@ -61,6 +61,8 @@ const ID_TOGGLE_PAUSE: usize = 1032;
 const ID_TOGGLE_MUTE: usize = 1034;
 const ID_TALK: usize = 1035;
 const ID_TAUNT: usize = 1036;
+const ID_AI_SETTINGS: usize = 1037;
+const ID_AI_DOWNLOAD: usize = 1038;
 const ID_REPLAY: usize = 1033;
 const ID_QUIT: usize = 1099;
 
@@ -176,6 +178,8 @@ unsafe fn show_tray_menu(hwnd: HWND) {
     AppendMenuW(menu, check(paused), ID_TOGGLE_PAUSE, wide("Pause (Ctrl+Shift+P)").as_ptr());
     AppendMenuW(menu, MF_STRING, ID_TALK, wide("Talk to Spider (Ctrl+Shift+G)").as_ptr());
     AppendMenuW(menu, MF_STRING, ID_TAUNT, wide("Speak Taunt (TTS)").as_ptr());
+    AppendMenuW(menu, MF_STRING, ID_AI_SETTINGS, wide("AI Settings (API Key / Model)...").as_ptr());
+    AppendMenuW(menu, MF_STRING, ID_AI_DOWNLOAD, wide("Download Best Local Model...").as_ptr());
     AppendMenuW(menu, MF_STRING, ID_REPLAY, wide("Replay Assembly (Ctrl+Shift+R)").as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, ID_QUIT, wide("Quit (Ctrl+Shift+Q)").as_ptr());
@@ -670,6 +674,8 @@ fn main() {
                 }
                 ID_TALK => ai.prompt_and_speak(sim.chaos),
                 ID_TAUNT => ai.speak_taunt(sim.chaos),
+                ID_AI_SETTINGS => ai.open_settings(),
+                ID_AI_DOWNLOAD => ai.download_best_local_model(),
                 ID_REPLAY => sim.replay_intro(Some(cursor_pos())),
                 ID_QUIT => running = false,
                 _ => {}
@@ -677,7 +683,9 @@ fn main() {
 
             // Receive finished AI/TTS speech text.
             if let Some(reply) = ai.try_recv() {
-                speech_text = Some((reply, Instant::now() + Duration::from_secs(6)));
+                if !reply.is_empty() {
+                    speech_text = Some((reply, Instant::now() + Duration::from_secs(6)));
+                }
             }
             if let Some((_, expires)) = &speech_text {
                 if Instant::now() >= *expires {
