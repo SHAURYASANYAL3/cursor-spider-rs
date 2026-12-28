@@ -309,10 +309,12 @@ impl DibSurface {
         DeleteObject(font as HGDIOBJ);
 
         // GDI zeroes alpha bytes on 32-bit DIBs — force opaque alpha inside the bubble rect.
+        let sw = self.width as i32;
+        let sh = self.height as i32;
         let stride = self.width * 4;
         let bits = self.bits_mut();
-        for y in y0.max(0) as usize..y1.min(self.height as i32) as usize {
-            for x in x0.max(0) as usize..x1.min(self.width as i32) as usize {
+        for y in y0.max(0) as usize..y1.min(sh) as usize {
+            for x in x0.max(0) as usize..x1.min(sw) as usize {
                 let idx = y * stride + x * 4;
                 if bits[idx] != 0 || bits[idx + 1] != 0 || bits[idx + 2] != 0 {
                     bits[idx + 3] = 255;
