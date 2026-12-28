@@ -587,7 +587,12 @@ impl SpiderSim {
             self.ai_state = AiState::Wander;
             self.state_timer = 3.5;
         } else if state == IdeState::None {
+            // Immediately stop clinging to old IDE/terminal corner and follow the user's cursor!
             self.perch_target = None;
+            if matches!(self.mode, AiMode::PetHunter | AiMode::Stalker) {
+                self.ai_state = AiState::Chase;
+                self.state_timer = 3.0;
+            }
         }
     }
 
@@ -761,20 +766,24 @@ impl SpiderSim {
                     }
                     AiMode::PetHunter => {
                         let r = self.next_rand();
-                        if self.ai_state == AiState::Inspect {
+                        // Smarter brain: when user goes idle, creep over curiously; otherwise mix stalking & roaming.
+                        if self.mouse_idle > 6.0 && dist_m > 160.0 * self.scale {
+                            self.ai_state = AiState::Chase;
+                            self.state_timer = 4.0;
+                        } else if self.ai_state == AiState::Inspect {
                             self.ai_state = AiState::Wander;
                             self.state_timer = 3.0 + self.next_rand() * 2.8;
                             self.pick_wander_target();
-                        } else if r < 0.56 && self.mouse_idle < 8.0 {
+                        } else if r < 0.62 {
                             self.ai_state = AiState::Chase;
-                            self.state_timer = 3.0 + self.next_rand() * 2.4;
-                        } else if r < 0.86 {
+                            self.state_timer = 3.2 + self.next_rand() * 2.4;
+                        } else if r < 0.88 {
                             self.ai_state = AiState::Wander;
-                            self.state_timer = 2.6 + self.next_rand() * 2.5;
+                            self.state_timer = 2.4 + self.next_rand() * 2.2;
                             self.pick_wander_target();
                         } else {
                             self.ai_state = AiState::Pause;
-                            self.state_timer = 1.1 + self.next_rand() * 1.4;
+                            self.state_timer = 1.0 + self.next_rand() * 1.2;
                         }
                     }
                 }

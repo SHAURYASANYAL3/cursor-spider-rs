@@ -38,13 +38,13 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GetCursorPos, GetSystemMetrics, LoadIconW, PeekMessageW, PostQuitMessage,
-    RegisterClassExW, SetCursorPos, SetForegroundWindow, TrackPopupMenu, TranslateMessage,
-    UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR,
-    MF_STRING, MF_UNCHECKED, MSG, PM_REMOVE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, ShowWindow, SW_SHOWNA, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TPM_NONOTIFY, TPM_RETURNCMD, ULW_ALPHA, WM_APP, WM_DESTROY, WM_RBUTTONUP, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
-    WS_VISIBLE,
+    RegisterClassExW, SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindow, TrackPopupMenu,
+    TranslateMessage, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, IDI_APPLICATION,
+    MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, PM_REMOVE, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNA, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY,
+    TPM_RETURNCMD, ULW_ALPHA, WM_APP, WM_DESTROY, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
 };
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -550,6 +550,7 @@ fn main() {
         );
         let mut muted = false;
         let mut last_step = Instant::now();
+        let mut last_topmost = Instant::now();
         let mut msg: MSG = std::mem::zeroed();
         let mut last = Instant::now();
         let mut accumulator: f32 = 0.0;
@@ -852,6 +853,20 @@ fn main() {
                 let sy = (sim.pos.y as i32 - (92.0 * sim.scale) as i32) - min_y;
                 surface.draw_speech_bubble(line, sx, sy, sim.chaos);
             }
+            if last_topmost.elapsed() >= Duration::from_millis(450) {
+                last_topmost = Instant::now();
+                // Keep spider above browsers, editors, and terminals without stealing focus.
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+
             surface.present(hwnd, min_x, min_y);
 
             let elapsed = now.elapsed();

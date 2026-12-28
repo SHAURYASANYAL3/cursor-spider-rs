@@ -87,8 +87,9 @@ impl AiConfig {
 }
 
 pub struct AiBridge {
-    rx: Receiver<String>,
-    tx: Sender<String>,
+    rx: Receiver<(String, String)>,
+    tx: Sender<(String, String)>,
+    history: Vec<(String, String)>,
     busy: bool,
     fallback_idx: usize,
 }
@@ -99,6 +100,7 @@ impl AiBridge {
         Self {
             rx,
             tx,
+            history: Vec::with_capacity(4),
             busy: false,
             fallback_idx: 0,
         }
@@ -106,16 +108,22 @@ impl AiBridge {
 
     pub fn try_recv(&mut self) -> Option<String> {
         match self.rx.try_recv() {
-            Ok(msg) => {
+            Ok((user, reply)) => {
                 self.busy = false;
-                Some(msg)
+                if !user.is_empty() && !reply.is_empty() {
+                    if self.history.len() >= 4 {
+                        self.history.remove(0);
+                    }
+                    self.history.push((user, reply.clone()));
+                }
+                Some(reply)
             }
             Err(_) => None,
         }
     }
 
-    /// Ask user a message, query configured API or auto-detected local Ollama model,
-    /// speak the answer with Windows TTS, and show it in the speech bubble.
+    /// Ask user a message, query configured API or auto-detected local Ollama model
+    /// WITH short-term conversation memory (last 4 turns), speak via TTS, and return reply.
     pub fn prompt_and_speak(&mut self, chaos: bool) {
         if self.busy {
             return;
@@ -124,19 +132,20 @@ impl AiBridge {
         let tx = self.tx.clone();
         let fallback = CREEPY_LINES[self.fallback_idx % CREEPY_LINES.len()].to_string();
         self.fallback_idx = self.fallback_idx.wrapping_add(1);
+        let mem = self.history.clone();
 
         thread::spawn(move || {
             let prompt = ask_user_input("Say something to the Cursor Spider:", "Cursor Spider RS", "")
                 .unwrap_or_default();
             if prompt.trim().is_empty() {
-                let _ = tx.send(String::new());
+                let _ = tx.send((String::new(), String::new()));
                 return;
             }
             let cfg = AiConfig::load();
-            let reply = query_ai(&cfg, &prompt, chaos).unwrap_or_else(|err| {
+            let reply = query_ai(&cfg, &prompt, &mem, chaos).unwrap_or_else(|err| {
                 format!("{} ({})", fallback, err)
             });
-            let _ = tx.send(reply.clone());
+            let _ = tx.send((prompt, reply.clone()));
             speak_tts(&reply, chaos);
         });
     }
@@ -180,7 +189,7 @@ impl AiBridge {
                     cfg.api_model = m.trim().to_string();
                 }
                 cfg.save();
-                let _ = tx.send("API settings saved!".to_string());
+                let _ = tx.send((String::new(), "API settings saved!".to_string()));
                 speak_tts("API settings saved.", false);
             } else {
                 let detected = detect_ollama_model().unwrap_or_else(|| "llama3.2:3b".to_string());
@@ -198,7 +207,7 @@ impl AiBridge {
                 }
                 cfg.save();
                 let msg = format!("Using local model: {}", cfg.ollama_model);
-                let _ = tx.send(msg.clone());
+                let _ = tx.send((String::new(), msg.clone()));
                 speak_tts(&msg, false);
             }
         });
@@ -236,10 +245,10 @@ if ($ans -eq "Yes") {
                     cfg.ollama_model = m.trim().to_string();
                     cfg.save();
                     let note = format!("Downloading {}...", cfg.ollama_model);
-                    let _ = tx.send(note.clone());
+                    let _ = tx.send((String::new(), note.clone()));
                     speak_tts(&note, false);
                 } else if res == "NO_OLLAMA" {
-                    let _ = tx.send("Install Ollama first.".to_string());
+                    let _ = tx.send((String::new(), "Install Ollama first.".to_string()));
                 }
             }
         });
@@ -253,7 +262,7 @@ if ($ans -eq "Yes") {
         };
         self.fallback_idx = self.fallback_idx.wrapping_add(1);
         let msg = line.to_string();
-        let _ = self.tx.send(msg.clone());
+        let _ = self.tx.send((String::new(), msg.clone()));
         thread::spawn(move || speak_tts(&msg, chaos));
     }
 }
@@ -278,14 +287,22 @@ fn ask_user_input(prompt: &str, title: &str, default: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn query_ai(cfg: &AiConfig, user_msg: &str, chaos: bool) -> Result<String, &'static str> {
+fn query_ai(cfg: &AiConfig, user_msg: &str, history: &[(String, String)], chaos: bool) -> Result<String, &'static str> {
     let sys = if chaos {
         "You are a terrifying, cruel desktop spider living on the user's screen. Answer the user's question directly in 1 short chilling sentence (max 18 words). No emojis."
     } else {
-        "You are a creepy, witty desktop spider made of Windows cursors. Answer the user's question directly in 1 short sentence (max 18 words). No emojis."
+        "You are a clever, creepy desktop spider made of Windows cursors. Answer directly in 1 short sentence (max 18 words). No emojis."
     };
 
+    let mut ctx = String::new();
+    for (u, a) in history {
+        ctx.push_str("\nUser: ");
+        ctx.push_str(u);
+        ctx.push_str("\nSpider: ");
+        ctx.push_str(a);
+    }
     let safe_sys = sys.replace('\'', "''");
+    let safe_ctx = ctx.replace('\'', "''");
     let safe_msg = user_msg.replace('\'', "''");
 
     // 1. OpenAI-compatible API when key is configured.
@@ -301,7 +318,7 @@ fn query_ai(cfg: &AiConfig, user_msg: &str, chaos: bool) -> Result<String, &'sta
             &cfg.api_model
         };
         let script = format!(
-            "$body = @{{ model='{model}'; max_tokens=60; messages=@(@{{role='system';content='{safe_sys}'}},@{{role='user';content='{safe_msg}'}}) }} | ConvertTo-Json -Depth 4 -Compress; \
+            "$body = @{{ model='{model}'; max_tokens=60; messages=@(@{{role='system';content='{safe_sys}{safe_ctx}'}},@{{role='user';content='{safe_msg}'}}) }} | ConvertTo-Json -Depth 4 -Compress; \
              $h = @{{ Authorization='Bearer {}'; 'Content-Type'='application/json' }}; \
              (Invoke-RestMethod -Uri '{url}' -Method Post -Headers $h -Body $body -TimeoutSec 15).choices[0].message.content",
             cfg.api_key.replace('\'', "''")
@@ -312,7 +329,7 @@ fn query_ai(cfg: &AiConfig, user_msg: &str, chaos: bool) -> Result<String, &'sta
         return Err("API error");
     }
 
-    // 2. Local Ollama: auto-start server if installed and auto-detect first available model.
+    // 2. Local Ollama: auto-start server if installed and fall back to any available model.
     ensure_ollama_running();
     let model = if !cfg.ollama_model.is_empty() {
         cfg.ollama_model.clone()
@@ -321,10 +338,25 @@ fn query_ai(cfg: &AiConfig, user_msg: &str, chaos: bool) -> Result<String, &'sta
     };
 
     let ollama_script = format!(
-        "$body = @{{ model='{model}'; stream=$false; prompt='{safe_sys}\nUser: {safe_msg}\nSpider:' }} | ConvertTo-Json -Compress; \
+        "$body = @{{ model='{model}'; stream=$false; prompt='{safe_sys}{safe_ctx}\nUser: {safe_msg}\nSpider:' }} | ConvertTo-Json -Compress; \
          (Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/generate' -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 30).response"
     );
-    run_ps_text(&ollama_script).ok_or("Ollama offline")
+    if let Some(reply) = run_ps_text(&ollama_script) {
+        return Ok(reply);
+    }
+    // Retry once with auto-detected model if configured model was removed/renamed.
+    if let Some(fallback_m) = detect_ollama_model() {
+        if fallback_m != model {
+            let retry = format!(
+                "$body = @{{ model='{fallback_m}'; stream=$false; prompt='{safe_sys}{safe_ctx}\nUser: {safe_msg}\nSpider:' }} | ConvertTo-Json -Compress; \
+                 (Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/generate' -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 30).response"
+            );
+            if let Some(r) = run_ps_text(&retry) {
+                return Ok(r);
+            }
+        }
+    }
+    Err("Ollama offline")
 }
 
 fn ensure_ollama_running() {
