@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ai;
+mod anim;
 mod render;
 mod sim;
 
@@ -543,6 +544,8 @@ fn main() {
         let mut last_step = Instant::now();
         let mut msg: MSG = std::mem::zeroed();
         let mut last = Instant::now();
+        let mut accumulator: f32 = 0.0;
+        const FIXED_DT: f32 = 1.0 / 60.0;
         let frame_budget = Duration::from_micros(16_667);
         let mut prev_keys = [false; 8]; // R, P, T, A, H, M, Up, G
         let mut prev_down = false;
@@ -715,12 +718,26 @@ fn main() {
             }
 
             let now = Instant::now();
-            let dt = (now - last).as_secs_f32();
+            let frame_dt = (now - last).as_secs_f32().clamp(0.0, 0.05);
             last = now;
+            accumulator += frame_dt;
 
             sim.bounds = virtual_screen();
-            if let Some((tx, ty)) = sim.update(dt, cursor_pos()) {
-                SetCursorPos(tx, ty);
+            let cur = cursor_pos();
+            let mut substeps = 0;
+            while accumulator >= FIXED_DT && substeps < 3 {
+                if let Some((tx, ty)) = sim.update(FIXED_DT, cur) {
+                    SetCursorPos(tx, ty);
+                }
+                accumulator -= FIXED_DT;
+                substeps += 1;
+            }
+            if substeps == 0 {
+                // Keep ultra-responsive motion when frame completes slightly ahead of 16.6ms.
+                if let Some((tx, ty)) = sim.update(frame_dt, cur) {
+                    SetCursorPos(tx, ty);
+                }
+                accumulator = 0.0;
             }
 
             if sim.shatter_triggered && !muted {

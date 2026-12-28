@@ -1,3 +1,4 @@
+use crate::anim::{wrap_angle, AnimPose, Spring1D, Spring2D, SpringAngle};
 use std::f32::consts::{PI, TAU};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,6 +243,18 @@ pub struct SpiderSim {
     grab_target: Vec2,
     rng: u64,
 
+    // Secondary motion & biological springs (head gaze, abdomen lag, body bob/recoil).
+    heading_spring: SpringAngle,
+    head_yaw_spring: SpringAngle,
+    abdomen_yaw_spring: SpringAngle,
+    abdomen_lag_spring: Spring2D,
+    body_bounce_spring: Spring1D,
+    gaze_spring: Spring2D,
+    pose: AnimPose,
+    prev_vel: Vec2,
+    predicted_mouse: Vec2,
+    mouse_vel_smooth: Vec2,
+
     body_seeds: Vec<BodySeed>,
     strays: [StrayCursor; 14],
     legs: [Leg; 8],
@@ -400,6 +413,16 @@ impl SpiderSim {
             grab_cooldown: 2.0,
             grab_target: start,
             rng,
+            heading_spring: SpringAngle::new(-0.35, 9.5, 0.88),
+            head_yaw_spring: SpringAngle::new(0.0, 14.0, 0.85),
+            abdomen_yaw_spring: SpringAngle::new(0.0, 6.8, 0.72),
+            abdomen_lag_spring: Spring2D::new(Vec2::new(0.0, 0.0), 9.0, 0.70),
+            body_bounce_spring: Spring1D::new(0.0, 16.0, 0.65),
+            gaze_spring: Spring2D::new(Vec2::new(0.0, -1.0), 15.0, 0.90),
+            pose: AnimPose::idle(),
+            prev_vel: Vec2::new(0.0, 0.0),
+            predicted_mouse: start,
+            mouse_vel_smooth: Vec2::new(0.0, 0.0),
             body_seeds,
             strays,
             legs,
@@ -587,6 +610,10 @@ impl SpiderSim {
         let m_vel = mouse.sub(self.prev_mouse).mul(1.0 / dt);
         let m_spd = m_vel.len();
         self.prev_mouse = mouse;
+        // Smooth mouse velocity for predictive cursor tracking & gaze anticipation.
+        let mv_blend = (1.0 - (-10.0 * dt).exp()).clamp(0.0, 1.0);
+        self.mouse_vel_smooth = self.mouse_vel_smooth.lerp(m_vel, mv_blend);
+        self.predicted_mouse = mouse.add(self.mouse_vel_smooth.mul(0.11));
         if m_spd < 45.0 {
             self.mouse_idle += dt;
         } else {
@@ -765,18 +792,69 @@ impl SpiderSim {
                 self.vel.y = -self.vel.y.abs() * 0.4;
             }
 
-            // Smooth heading turn (heading 0 = UP / -Y).
-            if self.vel.len() > 26.0 {
-                let target_h = self.vel.x.atan2(-self.vel.y);
-                self.heading = angle_lerp(self.heading, target_h, (7.6 * dt).min(1.0));
+            // Smooth critically-damped heading spring (heading 0 = UP / -Y).
+            let target_h = if self.vel.len() > 24.0 {
+                self.vel.x.atan2(-self.vel.y)
             } else if (matches!(self.ai_state, AiState::Inspect | AiState::Chase)
-                || self.mode == AiMode::Ambush)
-                && dist_m > 20.0
+                || self.mode == AiMode::Ambush
+                || dist_m < 280.0 * self.scale)
+                && dist_m > 18.0
             {
-                let target_h = to_m.x.atan2(-to_m.y);
-                self.heading = angle_lerp(self.heading, target_h, (5.2 * dt).min(1.0));
-            }
+                let to_pred = self.predicted_mouse.sub(self.pos);
+                to_pred.x.atan2(-to_pred.y)
+            } else {
+                self.heading
+            };
+            self.heading = self.heading_spring.step(target_h, dt);
         }
+
+        // Update animation pose blender smoothly from current behavior.
+        let spd = self.vel.len();
+        let target_pose = if self.chaos {
+            AnimPose::chaos()
+        } else if self.ai_state == AiState::Flee || spd > 250.0 {
+            AnimPose::sprint()
+        } else if self.mode == AiMode::Ambush && self.ai_state == AiState::Pause {
+            AnimPose::stalk()
+        } else if self.ai_state == AiState::Inspect || self.mode == AiMode::Stalker {
+            AnimPose::stalk()
+        } else if spd > 32.0 {
+            AnimPose::walk()
+        } else {
+            AnimPose::idle()
+        };
+        self.pose.blend_toward(target_pose, 6.5, dt);
+
+        // Secondary motion: head tracks cursor FIRST, abdomen lags behind turns & acceleration!
+        let to_pred = self.predicted_mouse.sub(self.pos);
+        let raw_head_rel = if to_pred.len() > 20.0 {
+            wrap_angle(to_pred.x.atan2(-to_pred.y) - self.heading).clamp(-0.55, 0.55)
+        } else {
+            0.0
+        };
+        self.head_yaw_spring.step(raw_head_rel, dt);
+
+        // Abdomen rotational lag opposes angular velocity for organic whip/follow-through.
+        let target_abd_yaw = (-self.heading_spring.vel * 0.14).clamp(-0.34, 0.34);
+        self.abdomen_yaw_spring.step(target_abd_yaw, dt);
+
+        // Abdomen inertia lags opposite to body acceleration.
+        let accel_vec = self.vel.sub(self.prev_vel).mul(1.0 / dt);
+        self.prev_vel = self.vel;
+        let lag_target = Vec2::new(
+            (-accel_vec.x * 0.008).clamp(-10.0, 10.0),
+            (-accel_vec.y * 0.008).clamp(-10.0, 10.0),
+        );
+        self.abdomen_lag_spring.step(lag_target, dt);
+
+        // Body bounce/crouch spring settles toward breathing + crouch offset.
+        let breath_wave = (self.time * self.pose.breathe_hz).sin() * self.pose.bob_amp * self.scale;
+        let bounce_target = breath_wave + self.pose.crouch * 4.5 * self.scale;
+        self.body_bounce_spring.step(bounce_target, dt);
+
+        // Eye gaze unit vector pointing toward predicted cursor in local space.
+        let gaze_dir = to_pred.norm();
+        self.gaze_spring.step(gaze_dir, dt);
 
         self.update_gait(dt);
 
@@ -835,15 +913,23 @@ impl SpiderSim {
             }
         }
 
-        let step_thresh = 46.0 * self.scale;
+        let step_thresh = (44.0 - self.pose.crouch * 6.0).max(32.0) * self.scale;
         let max_stretch = 108.0 * self.scale;
+        let yaw_vel = self.heading_spring.vel;
 
         for i in 0..8 {
-            let ideal = self.local_to_world(self.legs[i].rest_local);
-            let lead_t = (cur_spd / 320.0).clamp(0.0, 1.0) * 0.14;
-            let pred = ideal.add(self.vel.mul(lead_t));
-            let jitter_x = lerp(-7.0, 7.0, self.next_rand()) * self.scale;
-            let jitter_y = lerp(-7.0, 7.0, self.next_rand()) * self.scale;
+            let local_rest = self.legs[i].rest_local;
+            // Predict future foot position from BOTH linear velocity and angular turning rate.
+            let c = self.heading.cos();
+            let s = self.heading.sin();
+            let rx = local_rest.x * self.scale;
+            let ry = local_rest.y * self.scale;
+            let world_offset = Vec2::new(rx * c - ry * s, rx * s + ry * c);
+            let tang_vel = Vec2::new(-yaw_vel * world_offset.y, yaw_vel * world_offset.x);
+            let lead_t = (cur_spd / 300.0).clamp(0.0, 1.0) * 0.16;
+            let pred = self.pos.add(world_offset).add(self.vel.add(tang_vel).mul(lead_t));
+            let jitter_x = lerp(-6.0, 6.0, self.next_rand()) * self.scale;
+            let jitter_y = lerp(-6.0, 6.0, self.next_rand()) * self.scale;
 
             let leg = &mut self.legs[i];
             if leg.stepping {
@@ -854,10 +940,14 @@ impl SpiderSim {
                     leg.foot = leg.step_to;
                     leg.lift = 0.0;
                     self.step_triggered = true;
+                    // Subtle cushioned landing recoil on the body spring!
+                    self.body_bounce_spring.impulse(28.0 * self.scale);
                 } else {
                     let u = smootherstep(leg.step_p);
                     leg.foot = leg.step_from.lerp(leg.step_to, u);
-                    leg.lift = (leg.step_p * PI).sin() * 26.0 * self.scale;
+                    // Asymmetric lift curve: crisp quick lift, slightly cushioned descent.
+                    let lift_curve = (leg.step_p.powf(0.72) * PI).sin();
+                    leg.lift = lift_curve * 26.0 * self.pose.lift_scale * self.scale;
                 }
             } else {
                 let err = leg.foot.sub(pred).len();
@@ -867,7 +957,7 @@ impl SpiderSim {
                     leg.step_p = 0.0;
                     leg.step_from = leg.foot;
                     leg.step_to = Vec2::new(pred.x + jitter_x, pred.y + jitter_y);
-                    leg.step_dur = (0.155 - cur_spd * 0.00018).clamp(0.085, 0.165);
+                    leg.step_dur = (0.155 - cur_spd * 0.00018).clamp(0.080, 0.165);
                     group_busy[leg.gait_group] = true;
                     self.step_triggered = true;
                 }
@@ -907,13 +997,18 @@ impl SpiderSim {
         } else {
             1.0
         };
-        let breathe = 1.0 + 0.025 * (self.time * 3.1).sin();
+        let breathe = 1.0 + 0.025 * (self.time * self.pose.breathe_hz).sin();
+        let body_bob = self.body_bounce_spring.val;
+        let abd_lag = self.abdomen_lag_spring.val();
+        let abd_yaw = self.abdomen_yaw_spring.val;
+        let head_yaw = self.head_yaw_spring.val;
+        let gaze = self.gaze_spring.val();
 
         // 1. Dark ambient body shadow + larger menacing core footprint.
         self.shadows.push(ShadowBlob {
             pos: Vec2::new(
-                self.pos.x - 10.0 * self.scale,
-                self.pos.y + 24.0 * self.scale,
+                self.pos.x + abd_lag.x * 0.5 - 10.0 * self.scale,
+                self.pos.y + abd_lag.y * 0.5 + 24.0 * self.scale + body_bob * 0.35,
             ),
             rx: 82.0 * self.scale * asm_body,
             ry: 102.0 * self.scale * asm_body,
@@ -1007,17 +1102,17 @@ impl SpiderSim {
             }
         }
 
-        // 3. Long curved scythe fang mandibles (chelicerae) snapping menacingly (and talking!).
+        // 3. Long curved scythe fang mandibles (chelicerae) tracking cursor with head yaw & bite sync.
         if asm_body > 0.35 {
             let aggro = if self.chaos || self.speaking {
                 1.35
-            } else if matches!(self.ai_state, AiState::Chase | AiState::Inspect) {
-                1.0
             } else {
-                0.45
+                self.pose.aggro
             };
             let snap_rate = if self.speaking { 16.0 } else if self.chaos { 11.0 } else { 5.8 };
             let snap = ((self.time * snap_rate).sin() * 0.5 + 0.5) * 0.38 * aggro;
+            let hc = (self.heading + head_yaw).cos();
+            let hs = (self.heading + head_yaw).sin();
             for side in [-1.0f32, 1.0f32] {
                 for j in 0..8 {
                     let u = j as f32 / 7.0;
@@ -1025,11 +1120,14 @@ impl SpiderSim {
                     let curve = (u * PI).sin() * 20.0;
                     let fx = side * (16.0 + curve - u * 12.0) * self.scale * (1.0 + snap * (1.0 - u * 0.4));
                     let fy = (-66.0 - u * 64.0) * self.scale;
-                    let w = self.local_to_world(Vec2::new(fx, fy));
+                    let w = Vec2::new(
+                        self.pos.x + fx * hc - fy * hs,
+                        self.pos.y + fx * hs + fy * hc + body_bob * 0.5,
+                    );
                     self.instances.push(CursorInstance {
                         pos: w,
                         size: lerp(28.0, 14.0, u) * self.scale,
-                        angle: self.heading + side * (-0.42 + u * 0.88) + PI * 0.06,
+                        angle: self.heading + head_yaw + side * (-0.42 + u * 0.88) + PI * 0.06,
                         alpha: asm_body,
                         kind: SpriteKind::Fang,
                     });
@@ -1050,27 +1148,45 @@ impl SpiderSim {
             });
         }
 
-        // 5. Boiling 185-cursor swarm abdomen & cephalothorax.
+        // 5. Boiling 240-cursor swarm abdomen & cephalothorax with damped spring lag & bob.
+        let ac = (self.heading + abd_yaw).cos();
+        let as_ = (self.heading + abd_yaw).sin();
+        let hc = (self.heading + head_yaw * 0.45).cos();
+        let hs = (self.heading + head_yaw * 0.45).sin();
         for seed in &self.body_seeds {
             let jitter_x = (self.time * 9.5 + seed.phase).sin() * 2.1;
             let jitter_y = (self.time * 8.2 + seed.phase * 1.3).cos() * 2.1;
-            let sx = seed.lx * breathe + jitter_x + seed.scatter_x * (1.0 - asm_body);
-            let sy = seed.ly * breathe + jitter_y + seed.scatter_y * (1.0 - asm_body);
-            let w = self.local_to_world(Vec2::new(sx, sy));
+            let sx = (seed.lx * breathe + jitter_x + seed.scatter_x * (1.0 - asm_body)) * self.scale;
+            let sy = (seed.ly * breathe + jitter_y + seed.scatter_y * (1.0 - asm_body)) * self.scale;
+            // Rear abdomen (ly > 0) lags with abd_yaw/abd_lag; front thorax tracks head slightly.
+            let w = if seed.ly > 0.0 {
+                Vec2::new(
+                    self.pos.x + abd_lag.x + sx * ac - sy * as_,
+                    self.pos.y + abd_lag.y + sx * as_ + sy * ac + body_bob,
+                )
+            } else {
+                Vec2::new(
+                    self.pos.x + sx * hc - sy * hs,
+                    self.pos.y + sx * hs + sy * hc + body_bob * 0.7,
+                )
+            };
             let shiv = (self.time * 10.5 + seed.phase).sin() * 0.07;
+            let seg_yaw = if seed.ly > 0.0 { abd_yaw } else { head_yaw * 0.45 };
             self.instances.push(CursorInstance {
                 pos: w,
                 size: seed.base_size * self.scale,
-                angle: self.heading + seed.rot_off + shiv,
+                angle: self.heading + seg_yaw + seed.rot_off + shiv,
                 alpha: asm_body,
                 kind: SpriteKind::Normal,
             });
         }
 
-        // 6. Terrifying 8-eye predator cluster with pulsing blood-red glare.
+        // 6. Terrifying 8-eye predator cluster tracking the predicted cursor with pulsing glare.
         if asm_body > 0.65 {
             let eye_alpha = ((asm_body - 0.65) / 0.35).clamp(0.0, 1.0);
-            let pulse = 0.92 + 0.14 * (self.time * 4.8).sin();
+            let pulse = (0.92 + 0.14 * (self.time * 4.8).sin()) * self.pose.eye_dilate;
+            let hc = (self.heading + head_yaw).cos();
+            let hs = (self.heading + head_yaw).sin();
             let eyes: [(f32, f32, f32); 8] = [
                 (-12.0, -56.0, 12.0),
                 (12.0, -56.0, 12.0),
@@ -1082,7 +1198,13 @@ impl SpiderSim {
                 (31.0, -39.0, 5.5),
             ];
             for (ex, ey, es) in eyes {
-                let w = self.local_to_world(Vec2::new(ex, ey));
+                let lx = ex * self.scale;
+                let ly = ey * self.scale;
+                // Subtle gaze shift toward predicted cursor makes the eyes feel alive.
+                let w = Vec2::new(
+                    self.pos.x + lx * hc - ly * hs + gaze.x * 2.2 * self.scale,
+                    self.pos.y + lx * hs + ly * hc + body_bob * 0.6 + gaze.y * 2.2 * self.scale,
+                );
                 self.instances.push(CursorInstance {
                     pos: w,
                     size: es * pulse * self.scale,
