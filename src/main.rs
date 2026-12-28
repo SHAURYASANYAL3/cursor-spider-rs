@@ -72,6 +72,7 @@ const ID_REPLAY: usize = 1033;
 const ID_QUIT: usize = 1099;
 
 const VK_A: i32 = 0x41;
+const VK_E: i32 = 0x45;
 const VK_G: i32 = 0x47;
 const VK_H: i32 = 0x48;
 const VK_M: i32 = 0x4D;
@@ -185,7 +186,7 @@ unsafe fn show_tray_menu(hwnd: HWND) {
     AppendMenuW(menu, MF_STRING, ID_TAUNT, wide("Speak Taunt (TTS)").as_ptr());
     AppendMenuW(menu, MF_STRING, ID_AI_SETTINGS, wide("AI Settings (API Key / Model)...").as_ptr());
     AppendMenuW(menu, MF_STRING, ID_AI_DOWNLOAD, wide("Download Best Local Model...").as_ptr());
-    AppendMenuW(menu, MF_STRING, ID_RUN_PYTHON, wide("Run Python Task (Safe)...").as_ptr());
+    AppendMenuW(menu, MF_STRING, ID_RUN_PYTHON, wide("Run Python Task (Ctrl+Shift+E)").as_ptr());
     AppendMenuW(menu, MF_STRING, ID_TOGGLE_IDE, wide("Toggle IDE Companion Mode").as_ptr());
     AppendMenuW(menu, MF_STRING, ID_REPLAY, wide("Replay Assembly (Ctrl+Shift+R)").as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
@@ -554,7 +555,7 @@ fn main() {
         let mut accumulator: f32 = 0.0;
         const FIXED_DT: f32 = 1.0 / 60.0;
         let frame_budget = Duration::from_micros(16_667);
-        let mut prev_keys = [false; 8]; // R, P, T, A, H, M, Up, G
+        let mut prev_keys = [false; 9]; // R, P, T, A, H, M, Up, G, E
         let mut prev_down = false;
         let mut prev_chaos = false;
         let mut running = true;
@@ -623,6 +624,12 @@ fn main() {
                 }
                 prev_keys[7] = g;
 
+                let e = key_down(VK_E);
+                if e && !prev_keys[8] {
+                    companion.run_python_task();
+                }
+                prev_keys[8] = e;
+
                 let dn = key_down(VK_DOWN as i32);
                 if dn && !prev_down {
                     sim.scale = (sim.scale - 0.08).max(0.40);
@@ -639,7 +646,7 @@ fn main() {
                 }
                 prev_chaos = chaos_combo;
             } else {
-                prev_keys = [false; 8];
+                prev_keys = [false; 9];
                 prev_down = false;
                 prev_chaos = false;
             }

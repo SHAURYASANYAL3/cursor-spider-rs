@@ -228,8 +228,37 @@ impl CompanionManager {
     }
 }
 
+fn find_vscode_exe() -> Option<PathBuf> {
+    // 1. Check standard per-user / system install paths.
+    if let Some(la) = std::env::var_os("LOCALAPPDATA") {
+        let p = PathBuf::from(la).join(r"Programs\Microsoft VS Code\Code.exe");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Some(pf) = std::env::var_os("ProgramFiles") {
+        let p = PathBuf::from(pf).join(r"Microsoft VS Code\Code.exe");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    // 2. Check root of common drives (e.g. D:\Microsoft VS Code\Code.exe).
+    for drv in ['C', 'D', 'E', 'F'] {
+        let p = PathBuf::from(format!(r"{drv}:\Microsoft VS Code\Code.exe"));
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
 fn open_in_best_editor(file_path: &PathBuf) {
     let target = file_path.to_string_lossy();
+    // Try explicit VS Code executable first (works even when not on PATH).
+    if let Some(code_exe) = find_vscode_exe() {
+        let _ = Command::new(code_exe).arg(target.as_ref()).spawn();
+        return;
+    }
     let candidates = ["code", "cursor", "agy", "notepad++", "notepad"];
     for cmd in candidates {
         let probe = Command::new("where")
