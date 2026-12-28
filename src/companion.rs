@@ -186,13 +186,10 @@ impl CompanionManager {
                 return;
             }
 
-            let _ = tx.send(CompanionEvent::ExecutionStarted("Opening VS Code & coding...".to_string()));
+            let _ = tx.send(CompanionEvent::ExecutionStarted("Opening editor & coding...".to_string()));
 
-            // Launch VS Code on the created file (non-blocking). Falls back gracefully if not installed.
-            let _ = Command::new("cmd")
-                .args(["/C", "code", &file_path.to_string_lossy()])
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn();
+            // Open the file in the first available editor: VS Code -> Cursor -> Antigravity -> Notepad++ -> Notepad.
+            open_in_best_editor(&file_path);
 
             // Give the worker cursors a moment to fly over and "write" before executing.
             thread::sleep(Duration::from_millis(1400));
@@ -229,6 +226,31 @@ impl CompanionManager {
             }
         });
     }
+}
+
+fn open_in_best_editor(file_path: &PathBuf) {
+    let target = file_path.to_string_lossy();
+    let candidates = ["code", "cursor", "agy", "notepad++", "notepad"];
+    for cmd in candidates {
+        let probe = Command::new("where")
+            .arg(cmd)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        if let Ok(out) = probe {
+            if out.status.success() {
+                if cmd == "notepad" {
+                    let _ = Command::new("notepad").arg(target.as_ref()).spawn();
+                } else {
+                    let _ = Command::new("cmd")
+                        .args(["/C", cmd, target.as_ref()])
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .spawn();
+                }
+                return;
+            }
+        }
+    }
+    let _ = Command::new("notepad").arg(target.as_ref()).spawn();
 }
 
 fn ask_input(prompt: &str, title: &str, default: &str) -> Option<String> {
