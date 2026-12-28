@@ -257,6 +257,28 @@ impl Renderer {
                 g.life.clamp(0.0, 1.0) * 0.65,
             );
         }
+
+        // Pass 5 (chaos mode): subtle analog-horror horizontal glitch tear slices.
+        if chaos && height > 64 {
+            let tick = (origin_x.wrapping_mul(31) ^ origin_y.wrapping_mul(17) ^ width as i32) as usize;
+            let stride = width * 4;
+            for k in 0..3usize {
+                let band_y = ((tick.wrapping_add(k * 97)) % (height - 24)) + 12;
+                let shift = ((k as isize % 2) * 2 - 1) * 6;
+                let row = band_y * stride;
+                if shift > 0 {
+                    let s = (shift as usize) * 4;
+                    if s < stride {
+                        buf.copy_within(row..row + stride - s, row + s);
+                    }
+                } else {
+                    let s = ((-shift) as usize) * 4;
+                    if s < stride {
+                        buf.copy_within(row + s..row + stride, row);
+                    }
+                }
+            }
+        }
     }
 }
 

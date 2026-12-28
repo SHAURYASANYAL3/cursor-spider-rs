@@ -175,6 +175,9 @@ struct BodySeed {
     phase: f32,
     scatter_x: f32,
     scatter_y: f32,
+    layer: u8,       // 0 = inner core vortex, 1 = mid armor, 2 = outer spiked fringe
+    spin_rate: f32,  // individual orbital/rotational speed
+    is_accent: bool, // periodic crimson eldritch accent cursor
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -303,6 +306,13 @@ impl SpiderSim {
             let phase = next_f(&mut rng) * TAU;
             let scatter_x = lerp(-260.0, 260.0, next_f(&mut rng));
             let scatter_y = lerp(-260.0, 260.0, next_f(&mut rng));
+            let layer = if r < 0.44 { 0 } else if r < 0.78 { 1 } else { 2 };
+            let spin_rate = match layer {
+                0 => lerp(0.55, 1.05, next_f(&mut rng)),
+                1 => -lerp(0.25, 0.55, next_f(&mut rng)),
+                _ => lerp(-0.18, 0.18, next_f(&mut rng)),
+            };
+            let is_accent = next_f(&mut rng) < if layer == 0 { 0.18 } else if layer == 2 { 0.10 } else { 0.04 };
             body_seeds.push(BodySeed {
                 lx,
                 ly,
@@ -311,6 +321,9 @@ impl SpiderSim {
                 phase,
                 scatter_x,
                 scatter_y,
+                layer,
+                spin_rate,
+                is_accent,
             });
         }
 
@@ -1034,7 +1047,17 @@ impl SpiderSim {
             let l2 = leg.l2 * self.scale;
             let knee = solve_ik_2bone(root, foot, l1, l2, leg.bend_sign, leg.lift * 0.85);
 
-            // Bowed quadratic Bezier tibia-tarsus for organic arachnid sweep.
+            // Independent organic leg micro-twitch spasm (sharply spiked wave).
+            let twitch_raw = (self.time * (1.7 + leg.idx as f32 * 0.37) + leg.idx as f32 * 2.1).sin();
+            let twitch = twitch_raw.max(0.0).powi(12) * (if self.chaos { 14.0 } else { 6.5 }) * self.scale;
+
+            // Double-curved S-sweep: bowed femur control point + bowed tibia-tarsus control point.
+            let f_seg = knee.sub(root);
+            let flen = f_seg.len().max(1e-4);
+            let f_perp = Vec2::new(-f_seg.y / flen, f_seg.x / flen).mul(leg.bend_sign);
+            let f_bow = (14.0 * self.scale).min(flen * 0.16) + twitch * 0.4;
+            let f_ctrl = root.lerp(knee, 0.5).add(f_perp.mul(f_bow));
+
             let mid = knee.lerp(foot, 0.52);
             let seg = foot.sub(knee);
             let slen = seg.len().max(1e-4);
@@ -1043,7 +1066,9 @@ impl SpiderSim {
             if perp.x * rk.x + perp.y * rk.y < 0.0 {
                 perp = perp.mul(-1.0);
             }
-            let bow = (20.0 * self.scale).min(slen * 0.14);
+            let bow = (24.0 * self.scale).min(slen * 0.17)
+                + (self.time * 2.3 + leg.idx as f32).sin() * 4.5 * self.scale
+                + twitch;
             let ctrl = Vec2::new(
                 mid.x + perp.x * bow,
                 mid.y + perp.y * bow - leg.lift * 0.30,
@@ -1054,8 +1079,14 @@ impl SpiderSim {
                 let u = j as f32 / (LEG_CURSORS - 1) as f32;
                 let (pt, tang) = if u <= split {
                     let s = u / split;
-                    let d = knee.sub(root);
-                    (root.lerp(knee, s), d.y.atan2(d.x))
+                    let om = 1.0 - s;
+                    let pt = Vec2::new(
+                        om * om * root.x + 2.0 * om * s * f_ctrl.x + s * s * knee.x,
+                        om * om * root.y + 2.0 * om * s * f_ctrl.y + s * s * knee.y,
+                    );
+                    let tx = 2.0 * om * (f_ctrl.x - root.x) + 2.0 * s * (knee.x - f_ctrl.x);
+                    let ty = 2.0 * om * (f_ctrl.y - root.y) + 2.0 * s * (knee.y - f_ctrl.y);
+                    (pt, ty.atan2(tx))
                 } else {
                     let s = (u - split) / (1.0 - split);
                     let om = 1.0 - s;
@@ -1067,8 +1098,10 @@ impl SpiderSim {
                     let ty = 2.0 * om * (ctrl.y - knee.y) + 2.0 * s * (foot.y - ctrl.y);
                     (pt, ty.atan2(tx))
                 };
-                let size = lerp(36.0, 14.0, u.powf(0.72)) * self.scale;
-                let shiv = (self.time * 14.0 + j as f32 * 0.65 + leg.idx as f32).sin() * 0.055;
+                // Jagged serrated sawtooth scale variation along each appendage.
+                let sawtooth = if j % 2 == 0 { 1.13 } else { 0.88 };
+                let size = lerp(37.0, 13.0, u.powf(0.70)) * sawtooth * self.scale;
+                let shiv = (self.time * 14.0 + j as f32 * 0.65 + leg.idx as f32).sin() * 0.075;
                 self.instances.push(CursorInstance {
                     pos: pt,
                     size,
@@ -1076,16 +1109,16 @@ impl SpiderSim {
                     alpha: leg_ext,
                     kind: SpriteKind::Normal,
                 });
-                // Razor-thorn spikes jutting off knee & mid-tibia joints.
-                if j == 16 || j == 24 {
+                // Razor-thorn spikes jutting off femur, knee & tibia ridges.
+                if j == 12 || j == 20 || j == 28 {
                     let thorn_pos = Vec2::new(
-                        pt.x + perp.x * 16.0 * self.scale,
-                        pt.y + perp.y * 16.0 * self.scale,
+                        pt.x + perp.x * 18.0 * self.scale,
+                        pt.y + perp.y * 18.0 * self.scale,
                     );
                     self.instances.push(CursorInstance {
                         pos: thorn_pos,
-                        size: 20.0 * self.scale,
-                        angle: tang + PI * 0.15 * leg.bend_sign,
+                        size: lerp(22.0, 15.0, u) * self.scale,
+                        angle: tang + PI * 0.22 * leg.bend_sign,
                         alpha: leg_ext,
                         kind: SpriteKind::Fang,
                     });
@@ -1148,17 +1181,41 @@ impl SpiderSim {
             });
         }
 
-        // 5. Boiling 240-cursor swarm abdomen & cephalothorax with damped spring lag & bob.
+        // 5. Eldritch 3-layer orbital cursor swarm (counter-rotating core + pulsing outer spines).
         let ac = (self.heading + abd_yaw).cos();
         let as_ = (self.heading + abd_yaw).sin();
         let hc = (self.heading + head_yaw * 0.45).cos();
         let hs = (self.heading + head_yaw * 0.45).sin();
+        let chaos_mul = if self.chaos { 2.35 } else { 1.0 };
         for seed in &self.body_seeds {
-            let jitter_x = (self.time * 9.5 + seed.phase).sin() * 2.1;
-            let jitter_y = (self.time * 8.2 + seed.phase * 1.3).cos() * 2.1;
-            let sx = (seed.lx * breathe + jitter_x + seed.scatter_x * (1.0 - asm_body)) * self.scale;
-            let sy = (seed.ly * breathe + jitter_y + seed.scatter_y * (1.0 - asm_body)) * self.scale;
-            // Rear abdomen (ly > 0) lags with abd_yaw/abd_lag; front thorax tracks head slightly.
+            // Deterministic orbital swirl per layer.
+            let orbit_ang = self.time * seed.spin_rate * chaos_mul;
+            let oc = orbit_ang.cos();
+            let os = orbit_ang.sin();
+            let ox = seed.lx * oc - seed.ly * os * 0.35;
+            let oy = seed.lx * os * 0.35 + seed.ly * oc;
+            // Blend between pure sculpted body and subtle orbital drift so silhouette stays fierce.
+            let drift_mix = match seed.layer {
+                0 => 0.22,
+                1 => 0.12,
+                _ => 0.08,
+            };
+            let bx = lerp(seed.lx, ox, drift_mix);
+            let by = lerp(seed.ly, oy, drift_mix);
+
+            // Outer fringe shards periodically lunge outward and retract like breathing spines.
+            let radial_flare = if seed.layer == 2 {
+                let p = (self.time * 2.8 * chaos_mul + seed.phase).sin().max(0.0).powi(4);
+                1.0 + p * (if self.chaos { 0.34 } else { 0.14 })
+            } else {
+                1.0
+            };
+
+            let jitter_x = (self.time * 9.5 + seed.phase).sin() * 2.4 * chaos_mul;
+            let jitter_y = (self.time * 8.2 + seed.phase * 1.3).cos() * 2.4 * chaos_mul;
+            let sx = (bx * breathe * radial_flare + jitter_x + seed.scatter_x * (1.0 - asm_body)) * self.scale;
+            let sy = (by * breathe * radial_flare + jitter_y + seed.scatter_y * (1.0 - asm_body)) * self.scale;
+
             let w = if seed.ly > 0.0 {
                 Vec2::new(
                     self.pos.x + abd_lag.x + sx * ac - sy * as_,
@@ -1170,14 +1227,16 @@ impl SpiderSim {
                     self.pos.y + sx * hs + sy * hc + body_bob * 0.7,
                 )
             };
-            let shiv = (self.time * 10.5 + seed.phase).sin() * 0.07;
+            let shiv = (self.time * 10.5 * chaos_mul + seed.phase).sin() * 0.09;
             let seg_yaw = if seed.ly > 0.0 { abd_yaw } else { head_yaw * 0.45 };
+            let accent_pulse = seed.is_accent
+                && (self.chaos || (self.time * 2.1 + seed.phase).sin() > 0.25);
             self.instances.push(CursorInstance {
                 pos: w,
                 size: seed.base_size * self.scale,
-                angle: self.heading + seg_yaw + seed.rot_off + shiv,
+                angle: self.heading + seg_yaw + seed.rot_off + orbit_ang * 0.18 + shiv,
                 alpha: asm_body,
-                kind: SpriteKind::Normal,
+                kind: if accent_pulse { SpriteKind::Fang } else { SpriteKind::Normal },
             });
         }
 
@@ -1344,8 +1403,23 @@ mod tests {
         for _ in 0..160 {
             sim.update(1.0 / 60.0, Vec2::new(960.0, 540.0));
         }
-        // 8*40 legs + 16 thorns + 16 fangs + 14 strays + 240 body + 8 eyes = 614 cursors.
-        assert_eq!(sim.instances.len(), 614);
+        // 8*40 legs + 24 thorns + 16 fangs + 14 strays + 240 body + 8 eyes = 622 cursors.
+        assert_eq!(sim.instances.len(), 622);
         assert!(sim.pos.x >= bounds.0 && sim.pos.x <= bounds.2);
+    }
+
+    #[test]
+    fn chaos_mode_stays_finite_and_cleans_up() {
+        let bounds = (0.0, 0.0, 1920.0, 1080.0);
+        let mut sim = SpiderSim::new(Vec2::new(960.0, 540.0), bounds);
+        sim.toggle_chaos(Vec2::new(960.0, 540.0));
+        assert!(sim.chaos);
+        for _ in 0..180 {
+            sim.update(1.0 / 60.0, Vec2::new(900.0, 500.0));
+        }
+        assert!(sim.pos.x.is_finite() && sim.pos.y.is_finite());
+        sim.toggle_chaos(Vec2::new(960.0, 540.0));
+        assert!(!sim.chaos);
+        assert!(sim.stains.is_empty() && sim.shards.is_empty() && sim.gashes.is_empty());
     }
 }
