@@ -239,17 +239,20 @@ impl CompanionManager {
 }
 
 /// Heuristic: distinguish actual Python code from a natural-language request.
+/// Checks leading keywords & explicit syntax so English phrases like "search for X" go to AI.
 fn looks_like_python(s: &str) -> bool {
-    let low = s.to_ascii_lowercase();
+    let low = s.trim_start().to_ascii_lowercase();
     s.contains('\n')
         || low.contains("print(")
-        || low.contains("import ")
-        || low.contains("from ")
-        || low.contains("def ")
-        || low.contains("class ")
-        || low.contains("for ")
-        || low.contains("while ")
-        || s.contains('=')
+        || low.contains("if __name__")
+        || low.starts_with("import ")
+        || low.starts_with("from ")
+        || low.starts_with("def ")
+        || low.starts_with("class ")
+        || low.starts_with("for ")
+        || low.starts_with("while ")
+        || s.contains(" = ")
+        || (s.contains('=') && !low.contains(' '))
 }
 
 fn find_vscode_exe() -> Option<PathBuf> {
@@ -337,5 +340,8 @@ mod tests {
         assert_eq!(classify_window_title("Windows PowerShell"), (AppKind::Terminal, "PowerShell"));
         assert_eq!(classify_window_title("Administrator: Command Prompt"), (AppKind::Terminal, "Command Prompt"));
         assert_eq!(classify_window_title("YouTube - Brave"), (AppKind::None, ""));
+        assert!(!looks_like_python("open brave and then search for MrBeast channel"));
+        assert!(looks_like_python("print('hello')"));
+        assert!(looks_like_python("for i in range(3): print(i)"));
     }
 }
