@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Cursor Spider RS — 622-Cursor Native Rust Desktop Entity</title>
+  <meta name="description" content="A 172 KB native Rust Windows desktop overlay: 622 live cursors, 2-bone IK, AI/TTS speech bubble, IDE companion, Chaos Mode, and built-in MCP server." />
+  <style>
+    :root {
+      --bg: #07060a;
+      --surface: #0f0c14;
+      --border: #2a1822;
+      --text: #f4f4f8;
+      --muted: #9e96a8;
+      --crimson: #ee1824;
+      --crimson-dim: #7c0d16;
+      --glow: rgba(238, 24, 36, 0.35);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      line-height: 1.55;
+      overflow-x: hidden;
+    }
+    canvas#web-bg {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 0;
+      opacity: 0.6;
+    }
+    .wrap {
+      position: relative;
+      z-index: 1;
+      max-width: 1060px;
+      margin: 0 auto;
+      padding: 0 22px;
+    }
+    header {
+      padding: 84px 0 56px;
+      text-align: center;
+    }
+    .badge {
+      display: inline-block;
+      padding: 5px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--crimson-dim);
+      background: rgba(238, 24, 36, 0.1);
+      color: #ff6b74;
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      margin-bottom: 18px;
+    }
+    h1 {
+      font-size: clamp(2.4rem, 6vw, 4.2rem);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.05;
+    }
+    h1 span {
+      color: var(--crimson);
+      text-shadow: 0 0 28px var(--glow);
+    }
+    .subtitle {
+      max-width: 650px;
+      margin: 18px auto 30px;
+      color: var(--muted);
+      font-size: 1.08rem;
+    }
+    .cta-row {
+      display: flex;
+      gap: 14px;
+      justify-content: center;
+      flex-wrap: wrap;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 24px;
+      border-radius: 10px;
+      font-weight: 700;
+      text-decoration: none;
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+    .btn:hover { transform: translateY(-2px); }
+    .btn-primary {
+      background: var(--crimson);
+      color: #fff;
+      box-shadow: 0 0 24px var(--glow);
+    }
+    .btn-ghost {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+    }
+    .hero-frame {
+      margin: 42px auto 0;
+      border-radius: 16px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      box-shadow: 0 24px 70px rgba(0, 0, 0, 0.75), 0 0 40px rgba(238, 24, 36, 0.14);
+    }
+    .hero-frame img { display: block; width: 100%; height: auto; }
+
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 14px;
+      margin: 56px 0;
+    }
+    .stat {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px;
+      text-align: center;
+    }
+    .stat strong {
+      display: block;
+      font-size: 2rem;
+      color: #fff;
+      letter-spacing: -0.02em;
+    }
+    .stat strong em { color: var(--crimson); font-style: normal; }
+    .stat span { color: var(--muted); font-size: 0.88rem; }
+
+    section { margin: 72px 0; }
+    h2 {
+      font-size: 1.75rem;
+      margin-bottom: 10px;
+      letter-spacing: -0.02em;
+    }
+    h2::before {
+      content: "// ";
+      color: var(--crimson);
+    }
+    .lead { color: var(--muted); margin-bottom: 24px; }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px;
+    }
+    .card h3 { font-size: 1.05rem; margin-bottom: 6px; color: #fff; }
+    .card p { color: var(--muted); font-size: 0.93rem; }
+    .shot {
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .shot img { display: block; width: 100%; height: 260px; object-fit: cover; }
+    .shot figcaption { padding: 12px 14px; font-size: 0.88rem; color: var(--muted); }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    th, td {
+      padding: 12px 16px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.93rem;
+    }
+    tr:last-child td { border-bottom: none; }
+    th { color: #ff6b74; font-weight: 700; background: rgba(238, 24, 36, 0.06); }
+    kbd {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: #1b1522;
+      border: 1px solid #3a2634;
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 0.84rem;
+      color: #fff;
+    }
+    pre {
+      background: #0b090f;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      overflow-x: auto;
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 0.86rem;
+      color: #e6deee;
+      margin-top: 14px;
+    }
+    .secret {
+      margin-top: 16px;
+      padding: 14px 18px;
+      border-radius: 12px;
+      border: 1px dashed var(--crimson-dim);
+      background: rgba(238, 24, 36, 0.06);
+      font-size: 0.92rem;
+      color: #ffb3b8;
+    }
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 36px 0 48px;
+      margin-top: 72px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+    footer a { color: #ff6b74; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <canvas id="web-bg" aria-hidden="true"></canvas>
+
+  <div class="wrap">
+    <header>
+      <div class="badge">Native Rust · Win32 · Zero Frameworks · MCP Ready</div>
+      <h1>Cursor Spider <span>RS</span></h1>
+      <p class="subtitle">
+        Six hundred and twenty-two animated cursors woven into a living eldritch arachnid.
+        Crawls over your apps, talks with local AI &amp; TTS, launches VS Code, and weighs only <strong>172 KB</strong>.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://github.com/SHAURYASANYAL3/cursor-spider-rs/releases/tag/v1.0.0">Download v1.0.0 (172 KB)</a>
+        <a class="btn btn-ghost" href="https://github.com/SHAURYASANYAL3/cursor-spider-rs">View Source on GitHub</a>
+      </div>
+      <div class="hero-frame">
+        <img src="hero.jpg" alt="Cursor Spider RS crawling across a dragon wallpaper" />
+      </div>
+    </header>
+
+    <div class="stats">
+      <div class="stat"><strong>622</strong><span>Live animated cursors</span></div>
+      <div class="stat"><strong>172<em>KB</em></strong><span>Release .exe (~200x smaller than Python)</span></div>
+      <div class="stat"><strong>4.0<em>MB</em></strong><span>Private RAM footprint</span></div>
+      <div class="stat"><strong>1.7<em>%</em></strong><span>Total CPU (12-core Windows 11)</span></div>
+    </div>
+
+    <section>
+      <h2>In Action</h2>
+      <p class="lead">True click-through topmost Win32 layered overlay — stays above browsers, editors, and terminals without stealing focus.</p>
+      <div class="grid-2">
+        <figure class="shot">
+          <img src="speech-bubble.jpg" alt="Responsive floating AI/TTS speech bubble above the spider" />
+          <figcaption>Responsive GDI speech bubble synced with snapping scythe fangs &amp; Windows TTS.</figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="overlay.jpg" alt="Spider crawling over a YouTube browser window" />
+          <figcaption>Stays cleanly above browsers and open apps with per-pixel alpha shadows.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section>
+      <h2>What Makes It Alive</h2>
+      <div class="grid-2">
+        <div class="card">
+          <h3>3-Layer Orbital Swarm</h3>
+          <p>Counter-rotating inner core vortex, mid armor swirl, breathing outer fringe spines, and pulsing crimson focal accents.</p>
+        </div>
+        <div class="card">
+          <h3>Double S-Curve IK Legs</h3>
+          <p>Critically damped springs, abdomen lag, yaw-aware predictive stepping, 24 thorn spines, and independent twitch spasms.</p>
+        </div>
+        <div class="card">
+          <h3>AI Brain &amp; Voice (TTS)</h3>
+          <p>4-turn conversation memory powered by local Ollama (auto-detects installed models) or any OpenAI-compatible API.</p>
+        </div>
+        <div class="card">
+          <h3>VS Code Companion</h3>
+          <p>Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> to generate real Python, watch 6 worker cursors search the taskbar &amp; swoop to VS Code, and execute it live.</p>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Global Hotkeys</h2>
+      <table>
+        <thead>
+          <tr><th>Hotkey</th><th>Action</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>G</kbd></td><td>Talk to the spider (AI + 4-turn memory + TTS + responsive bubble)</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>E</kbd></td><td>AI Python Task — generate code, open VS Code, deploy 6 worker cursors</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>T</kbd></td><td>Cycle theme (Crimson Glitch / Win7 White / Dark Inverted / Matrix Green)</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>A</kbd></td><td>Cycle AI mode (Pet-Hunter / Stalker / Ambush / Autonomous)</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>H</kbd></td><td>Toggle OS Cursor Hijack (OFF by default; releases on sharp tug)</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>R</kbd></td><td>Replay swarm assembly animation near your mouse</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> / <kbd>M</kbd></td><td>Pause / Mute synthesized chitin-tap footsteps</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>↑</kbd> / <kbd>↓</kbd></td><td>Resize live (0.40 – 1.45)</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Q</kbd></td><td>Quit immediately</td></tr>
+        </tbody>
+      </table>
+      <div class="secret">
+        <strong>Secret Mode:</strong> Press <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Alt</kbd> + <kbd>X</kbd> to trigger visual-only <strong>Chaos Mode</strong> — dripping blood splatter spray, triple crimson claw gashes, 22-shard cursor shatter, VHS glitch tears, and feral speed. Press it again to wipe everything clean.
+      </div>
+    </section>
+
+    <section>
+      <h2>Built-In MCP Server</h2>
+      <p class="lead">Zero-dependency stdio MCP server (<code>mcp/server.py</code>) so any AI agent can control, query, and safely upgrade the spider. Regressions are blocked by <code>spider_upgrade_guard</code> (CI must pass, &le; 220 KB, &le; 12 MB private RAM).</p>
+      <pre>{
+  "mcpServers": {
+    "cursor-spider": {
+      "command": "python",
+      "args": ["&lt;path-to-repo&gt;/mcp/server.py"]
+    }
+  }
+}</pre>
+    </section>
+
+    <footer>
+      <p>Copyright &copy; 2026 <a href="https://github.com/SHAURYASANYAL3">SHAURYASANYAL3</a> &middot; All Rights Reserved</p>
+      <p style="margin-top:6px;">
+        SHA-256 (v1.0.0): <code>c106ad78866df2c3e5a4a6b634e8c18cc22a2064c8df13dc2fe1bd071b07f60d</code>
+      </p>
+    </footer>
+  </div>
+
+  <script>
+    const c = document.getElementById("web-bg");
+    const ctx = c.getContext("2d");
+    let w = 0, h = 0;
+    const mouse = { x: -9999, y: -9999 };
+    const nodes = Array.from({ length: 42 }, () => ({
+      x: Math.random() * 1400,
+      y: Math.random() * 900,
+      vx: (Math.random() - 0.5) * 0.45,
+      vy: (Math.random() - 0.5) * 0.45,
+      red: Math.random() < 0.22
+    }));
+    function resize() {
+      w = c.width = window.innerWidth;
+      h = c.height = window.innerHeight;
+    }
+    window.addEventListener("resize", resize);
+    window.addEventListener("mousemove", e => { mouse.x = e.clientX; mouse.y = e.clientY; });
+    resize();
+    function tick() {
+      ctx.clearRect(0, 0, w, h);
+      for (const n of nodes) {
+        n.x += n.vx; n.y += n.vy;
+        if (n.x < 0 || n.x > w) n.vx *= -1;
+        if (n.y < 0 || n.y > h) n.vy *= -1;
+        const dx = mouse.x - n.x, dy = mouse.y - n.y;
+        const d = Math.hypot(dx, dy);
+        if (d < 220) {
+          ctx.strokeStyle = `rgba(238,24,36,${(1 - d / 220) * 0.45})`;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(n.x, n.y);
+          ctx.lineTo(mouse.x, mouse.y);
+          ctx.stroke();
+        }
+        ctx.fillStyle = n.red ? "#ee1824" : "#f4f4f8";
+        ctx.beginPath();
+        ctx.moveTo(n.x, n.y);
+        ctx.lineTo(n.x + 8, n.y + 4);
+        ctx.lineTo(n.x + 3, n.y + 9);
+        ctx.closePath();
+        ctx.fill();
+      }
+      requestAnimationFrame(tick);
+    }
+    tick();
+  </script>
+</body>
+</html>
